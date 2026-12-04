@@ -2,6 +2,12 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.5
+
+* 每个版本另附三个 Android 库，每个 ABI 一个：`libbox-full-<version>-android-arm64-v8a.aar`、`-armeabi-v7a.aar` 与 `-x86_64.aar`。
+  它们使用与发布二进制相同的构建标签，因此除客户端 `libbox.aar` 的功能外，还包含 DHCP、ACME、CCM、OCM、cloudflared 以及完整的 Tailscale。
+  需要 Android 7.0（API 24）或更高版本
+
 #### 1.14.4.4
 
 * AnyTLS 写入流数据时不再把数据复制到新的帧缓冲区：复制循环在每次读取的数据前预留帧头空间，帧头直接写在那里。

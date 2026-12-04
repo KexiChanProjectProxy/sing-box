@@ -20,6 +20,7 @@ var (
 	debugEnabled bool
 	target       string
 	platform     string
+	fullEnabled  bool
 	// withTailscale bool
 )
 
@@ -27,6 +28,7 @@ func init() {
 	flag.BoolVar(&debugEnabled, "debug", false, "enable debug")
 	flag.StringVar(&target, "target", "android", "target platform")
 	flag.StringVar(&platform, "platform", "", "specify platform")
+	flag.BoolVar(&fullEnabled, "full", false, "build only libbox-full.aar with the release/DEFAULT_BUILD_TAGS feature set")
 	// flag.BoolVar(&withTailscale, "with-tailscale", false, "build tailscale for iOS and tvOS")
 }
 
@@ -163,6 +165,11 @@ func buildAndroid() {
 
 	bindTarget := getAndroidBindTarget()
 
+	if fullEnabled {
+		buildAndroidFull(bindTarget)
+		return
+	}
+
 	// Build main variant (SDK 24)
 	mainTags := append([]string{}, sharedTags...)
 	// mainTags = append(mainTags, memcTags...)
@@ -185,6 +192,27 @@ func buildAndroid() {
 		AndroidAPI: 21,
 		OutputName: "libbox-legacy.aar",
 		Tags:       legacyTags,
+	}, bindTarget)
+}
+
+// buildAndroidFull builds one library with every feature the sing-box
+// release binaries carry, read from release/DEFAULT_BUILD_TAGS so the two stay
+// in sync. Unlike libbox.aar it keeps Tailscale whole (no ts_omit_* tags) and
+// adds DHCP, ACME, CCM, OCM and cloudflared. API 24 is the naive outbound's
+// minimum, as for libbox.aar.
+func buildAndroidFull(bindTarget string) {
+	content, err := os.ReadFile("release/DEFAULT_BUILD_TAGS")
+	if err != nil {
+		log.Fatal(E.Cause(err, "read release/DEFAULT_BUILD_TAGS"))
+	}
+	fullTags := strings.Split(strings.TrimSpace(string(content)), ",")
+	if debugEnabled {
+		fullTags = append(fullTags, debugTags...)
+	}
+	buildAndroidVariant(AndroidBuildConfig{
+		AndroidAPI: 24,
+		OutputName: "libbox-full.aar",
+		Tags:       fullTags,
 	}, bindTarget)
 }
 

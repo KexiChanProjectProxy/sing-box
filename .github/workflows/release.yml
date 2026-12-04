@@ -115,11 +115,72 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
+  build_android_full:
+    name: Build Android full library ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, abi: arm64-v8a }
+          - { arch: arm, abi: armeabi-v7a }
+          - { arch: amd64, abi: x86_64 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.10
+
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28
+
+      # build_libbox insists on OpenJDK 17.
+      - name: Setup OpenJDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+
+      # One AAR per ABI with every feature the release binaries carry
+      # (release/DEFAULT_BUILD_TAGS), next to the trimmed libbox.aar that
+      # build.yml makes for the Android client.
+      - name: Build library
+        run: |
+          set -xeuo pipefail
+          make lib_install
+          go run ./cmd/internal/build_libbox -target android -full \
+            -platform android/${{ matrix.arch }}
+          mkdir -p dist
+          mv libbox-full.aar "dist/libbox-full-${VERSION}-android-${{ matrix.abi }}.aar"
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libbox-android-full-${{ matrix.abi }}
+          path: dist/*.aar
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     needs:
       - build
+      - build_android_full
     steps:
       - name: Checkout
         uses: actions/checkout@v4

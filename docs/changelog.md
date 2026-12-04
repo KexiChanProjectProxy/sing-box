@@ -2,6 +2,12 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.5
+
+* Each release also carries three Android libraries, one per ABI: `libbox-full-<version>-android-arm64-v8a.aar`, `-armeabi-v7a.aar` and `-x86_64.aar`.
+  They are built with the same build tags as the release binaries, so beyond the client's `libbox.aar` they include DHCP, ACME, CCM, OCM, cloudflared and the whole of Tailscale.
+  They need Android 7.0 (API 24) or later
+
 #### 1.14.4.4
 
 * AnyTLS writes stream data without copying it into a new frame buffer: the copy loop leaves room for the frame header in front of each read, and the header is written there.

@@ -137,6 +137,10 @@ AnyTLS 密码。
 
 TLS 配置, 参阅 [TLS](/zh/configuration/shared/tls/#出站)。
 
+### 运行时修改
+
+上面从 `idle_session_check_interval` 到 `client_metadata` 的所有会话选项都可以在运行时通过 Clash API 的[运行时选项](/configuration/experimental/clash-api/#runtime-options)修改，各项何时生效也在那里说明。
+
 ### 会话选择
 
 客户端自行测量每个会话的端到端延迟，无需服务端支持。会话建立后立即发送设置帧，以服务端的回应计时；之后每次 [心跳](#heartbeat) 都会追加一个样本，计入平滑平均值。

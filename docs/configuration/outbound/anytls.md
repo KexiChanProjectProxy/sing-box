@@ -137,6 +137,10 @@ Check [AnyTLS client metadata](/manual/misc/anytls-client-metadata/).
 
 TLS configuration, see [TLS](/configuration/shared/tls/#outbound).
 
+### Runtime changes
+
+Every session option above, from `idle_session_check_interval` to `client_metadata`, can be changed while sing-box runs, through the Clash API's [runtime options](/configuration/experimental/clash-api/#runtime-options), which also says when each change takes effect.
+
 ### Session selection
 
 The client measures the end-to-end latency of every session itself, so no server support is needed. A session sends its settings as soon as it is opened and is timed by the server's reply, and every [heartbeat](#heartbeat) adds another sample to a smoothed average.

@@ -106,15 +106,16 @@ type failoverFixture struct {
 func newFailoverFixture(primary, backup []memberSpec) *failoverFixture {
 	recorder := &dialRecorder{}
 	history := urltest.NewHistoryStorage()
-	lb := &LoadBalance{
+	lb := withSettings(&LoadBalance{
 		logger:           log.NewNOPFactory().Logger(),
 		history:          history,
 		interruptGroup:   interrupt.NewGroup(),
 		primaryOutbounds: make(map[string]adapter.Outbound),
 		backupOutbounds:  make(map[string]adapter.Outbound),
-		emptyPoolAction:  "error",
-		strategy:         "random",
-	}
+	}, loadBalanceSettings{
+		emptyPoolAction: "error",
+		strategy:        "random",
+	})
 	stubs := make(map[string]*failStub)
 	add := func(spec memberSpec, isPrimary bool) {
 		stub := &failStub{tag: spec.tag, networks: spec.networks, fail: spec.fail, recorder: recorder}
@@ -283,12 +284,12 @@ func TestFailoverUnmeasuredAfterMeasuredByTag(t *testing.T) {
 func TestFailoverIgnoresSorterAndTimeout(t *testing.T) {
 	t.Parallel()
 	f := newFailoverFixture([]memberSpec{{tag: "a", delay: 30}, {tag: "b", delay: 60000}}, nil)
-	f.lb.timeout = time.Second
+	f.lb.testSettings().timeout = time.Second
 	memberSorter, err := newSorter(map[string]float64{"latency_avg_5m": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.lb.sorter = memberSorter
+	f.lb.testSettings().sorter = memberSorter
 	f.lb.latencyStats = make(map[string]*transportstats.Recorder)
 	// A history that would rank "a" last if the sorter were consulted.
 	f.lb.observeDelay("a", 900)
@@ -301,8 +302,8 @@ func TestFailoverIgnoresSorterAndTimeout(t *testing.T) {
 func TestFailoverEmptyKeyErrorDoesNotWalk(t *testing.T) {
 	t.Parallel()
 	f := prdFixture(nil)
-	f.lb.strategy = "consistent_hash"
-	f.lb.hash = &option.LoadBalanceHashOptions{KeyParts: []string{"src_ip"}, OnEmptyKey: "error"}
+	f.lb.testSettings().strategy = "consistent_hash"
+	f.lb.testSettings().hash = &option.LoadBalanceHashOptions{KeyParts: []string{"src_ip"}, OnEmptyKey: "error"}
 	f.lb.seedInitialSnapshot()
 	_, found, err := f.lb.pickCandidate(adapter.InboundContext{})
 	if err == nil || found || !errors.Is(err, ErrEmptyHashKey) && !strings.Contains(err.Error(), ErrEmptyHashKey.Error()) {
@@ -339,7 +340,7 @@ func TestFailoverEmptySnapshotErrorActionWalksByDelay(t *testing.T) {
 func TestFailoverEmptySnapshotRandomActionSelectsFirst(t *testing.T) {
 	t.Parallel()
 	f := prdFixture(nil)
-	f.lb.emptyPoolAction = "random"
+	f.lb.testSettings().emptyPoolAction = "random"
 	f.lb.snapshot.Store(&CandidateSnapshot{})
 	selected, found, err := f.lb.pickCandidate(adapter.InboundContext{})
 	if err != nil || !found {

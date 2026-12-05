@@ -37,7 +37,8 @@
   "prefer_domain": false,
   "override_ip": "",
   "latency_mode": "url_test",
-  "latency_offset": {}
+  "latency_offset": {},
+  "periodic_probe": "all"
 }
 ```
 
@@ -351,6 +352,24 @@ score = Σ 权重 × 指标
 要整体调整一个嵌套分组，在父分组中以该分组的 tag 为它配置偏移量；嵌套分组内部配置的偏移量只影响它自己内部的排序。
 
 配置了偏移量时，即使使用默认 sorter 也会记录 `loadbalance.score` 调试事件，并以 `latency_offset` 列出偏移量。
+
+#### periodic_probe
+
+==可选==
+
+分组自身的健康检查每个 `interval` 探测哪些成员：
+
+| 值 | 行为 |
+|----|------|
+| `all`（默认） | 所有成员，包括启动后立即进行的那次检查。 |
+| `pool` | 仅当前候选池中的成员。其余成员保留上次的延迟，直到一次完整检查重新测量。 |
+| `off` | 不探测。启动时也不探测，候选池保持启动时的种子，直到通过 API 请求检查。 |
+
+通过 Clash API 请求的健康检查（`GET /group/{tag}/delay`）无论此项如何设置都会探测所有成员。延迟不会因为时间久而失效：它一直保留，直到被新的探测结果替换，或被一次失败的探测或连接删除。
+
+除 `primary_outbounds`、`backup_outbounds` 和已弃用的 `weighted_delay` 外，所有字段都可以在运行时通过 Clash API 的[运行时选项](/configuration/experimental/clash-api/#runtime-options)修改。
+
+使用 `pool` 时，池外成员（包括备用成员）只在通过 Clash API 请求检查时，或池为空后（此时下一次检查探测所有成员）才会被测量。
 
 #### interrupt_exist_connections
 

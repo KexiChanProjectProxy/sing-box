@@ -164,3 +164,71 @@ Cache file path, `cache.db` will be used if empty.
 Identifier in cache file.
 
 If not empty, configuration specified data will use a separate store keyed by it.
+
+### Runtime options
+
+These endpoints read and change the options of a running `loadbalance` or `anytls` outbound.
+Changes apply to the running sing-box only and are not written back to the configuration, so a restart or reload returns to the configured values.
+Other outbound types answer `400`.
+
+| Request | Body | Response |
+|---------|------|----------|
+| `GET /runtime/outbounds` | | `{"outbounds": [{"type", "name", "options"}, ...]}`, sorted by name |
+| `GET /runtime/outbounds/{name}` | | `{"type", "name", "options"}` |
+| `PATCH /runtime/outbounds/{name}` | an object of the options to change | `{"type", "name", "options"}` after the change |
+| `PATCH /runtime/outbounds` | `{"<name>": {<options>}, ...}` | `{"outbounds": {"<name>": {"type", "name", "options"}, ...}}` |
+
+`options` holds the effective value of every option that can change, with defaults filled in, under the names the configuration uses.
+Durations are strings such as `"30s"`.
+
+A `PATCH` is partial: only the fields sent change, and each replaces the whole value, so an object such as `sorter` or `latency_offset` is replaced, not merged.
+`null` resets a field to its default.
+The result is validated as the configuration is.
+An unknown field, a field that cannot change at runtime, or an invalid value fails the request with `400` and `{"message": "..."}`, and nothing changes.
+The batch `PATCH` validates every outbound first; if any fails it answers `400` with `{"message": "no outbound was updated", "errors": {"<name>": "..."}}` and applies none.
+
+#### loadbalance
+
+Every field but `primary_outbounds`, `backup_outbounds` and the deprecated `weighted_delay` can change.
+Negative durations and counts are rejected.
+An update made before the first health result keeps the startup pool, the unmeasured primaries, until the first check replaces it.
+`GET` reports a `weighted_delay` as its `sorter` equivalent.
+
+| Fields | Takes effect |
+|--------|--------------|
+| `strategy`, `hash`, `empty_pool_action`, `prefer_domain`, `override_ip`, `latency_mode` | The next connection. |
+| `sorter`, `tolerance`, `top_n`, `timeout`, `latency_offset` | At once: the candidate pool is ranked again with the stored delays. When its members change, existing connections are interrupted as `interrupt_exist_connections` says, as after a health check. |
+| `interrupt_exist_connections` | The next change of the pool members. |
+| `interval` | A running ticker restarts with the new interval at once. |
+| `idle_timeout` | The next tick. |
+| `url` | The next health check. |
+| `periodic_probe` | `off` stops the ticker at once. `all` or `pool` start it at the next connection through the group, and the next tick probes what it says. |
+
+`GET /group/{name}/delay` runs a health check on demand.
+It probes every member at once, whatever `periodic_probe` says, even a member measured moments ago, stores each result, and ranks the pool again before it answers.
+A nested `urltest` or `loadbalance` member is not probed by its parent: the parent uses the nested group's current delay, so request the nested group's own check first to refresh it.
+If a health check is already running it waits for that one to finish first, within the request's `timeout`.
+`GET /proxies/{name}/delay` probes one outbound, stores its result, and ranks again every group that contains it; a failed probe removes the stored result.
+Stored delays never expire with time; see [`periodic_probe`](/configuration/outbound/loadbalance/#periodic_probe).
+
+#### anytls
+
+The session options can change: `idle_session_check_interval`, `idle_session_timeout`, `min_idle_session`, `ensure_idle_session`, `min_idle_session_for_age`, `ensure_idle_session_create_rate`, `heartbeat`, `max_connection_lifetime`, `connection_lifetime_jitter`, `close_after_idle`, `close_after_lifetime` and `client_metadata`.
+The server, password, TLS and dial fields cannot.
+Negative values are rejected.
+
+Every change runs one pass of pool maintenance before the response: retirement, idle and age cleanup, then `ensure_idle_session`.
+
+| Fields | Takes effect |
+|--------|--------------|
+| `idle_session_check_interval` | The maintenance ticker restarts with it at once. As in the configuration, 5 seconds or less means 30 seconds. |
+| `idle_session_timeout`, `min_idle_session_for_age`, `close_after_idle` | The pass run by the change, then every check. |
+| `ensure_idle_session`, `ensure_idle_session_create_rate` | The pass run by the change: raising `ensure_idle_session` starts dialing at once. A session still dialing when the target is lowered is closed instead of pooled if the pool is already full. |
+| `min_idle_session` | The pass run by the change, then every check. |
+| `heartbeat` | Every open session at once, and new sessions. `0s` stops heartbeats. |
+| `max_connection_lifetime`, `connection_lifetime_jitter`, `close_after_lifetime`, `client_metadata` | Sessions opened from then on. Open sessions keep the lifetime they drew and the metadata they sent. |
+
+When a `PATCH` sets `min_idle_session` or `ensure_idle_session`, sending the current value included, the idle sessions beyond the larger of the two are closed right away, keeping the preferred ones: measured first, then lowest latency, then newest.
+Sessions carrying connections, and sessions with DNS queries in flight, are never closed.
+So `{"min_idle_session": 0, "ensure_idle_session": 0}` closes every idle session of that outbound, and sending it again later closes the session a probe has since left behind.
+A `PATCH` without either field closes nothing beyond what maintenance would.

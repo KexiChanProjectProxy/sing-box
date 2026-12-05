@@ -1,6 +1,9 @@
 package option
 
-import "github.com/sagernet/sing/common/json/badoption"
+import (
+	E "github.com/sagernet/sing/common/exceptions"
+	"github.com/sagernet/sing/common/json/badoption"
+)
 
 type AnyTLSInboundOptions struct {
 	ListenOptions
@@ -62,4 +65,44 @@ type AnyTLSOutboundOptions struct {
 	ClientMetadata              string             `json:"client_metadata,omitempty"`
 	CloseAfterIdle              badoption.Duration `json:"close_after_idle,omitempty"`
 	CloseAfterLifetime          badoption.Duration `json:"close_after_lifetime,omitempty"`
+}
+
+// AnyTLSSessionOptions are the session options of an anytls outbound that
+// can change while it runs, through the Clash API. They have the same names
+// and meaning as in AnyTLSOutboundOptions.
+type AnyTLSSessionOptions struct {
+	IdleSessionCheckInterval    badoption.Duration `json:"idle_session_check_interval"`
+	IdleSessionTimeout          badoption.Duration `json:"idle_session_timeout"`
+	MinIdleSession              int                `json:"min_idle_session"`
+	EnsureIdleSession           int                `json:"ensure_idle_session"`
+	MinIdleSessionForAge        int                `json:"min_idle_session_for_age"`
+	EnsureIdleSessionCreateRate int                `json:"ensure_idle_session_create_rate"`
+	Heartbeat                   badoption.Duration `json:"heartbeat"`
+	MaxConnectionLifetime       badoption.Duration `json:"max_connection_lifetime"`
+	ConnectionLifetimeJitter    badoption.Duration `json:"connection_lifetime_jitter"`
+	ClientMetadata              string             `json:"client_metadata"`
+	CloseAfterIdle              badoption.Duration `json:"close_after_idle"`
+	CloseAfterLifetime          badoption.Duration `json:"close_after_lifetime"`
+}
+
+// Check rejects negative values.
+func (o AnyTLSSessionOptions) Check() error {
+	for name, value := range map[string]int64{
+		"idle_session_check_interval":     int64(o.IdleSessionCheckInterval),
+		"idle_session_timeout":            int64(o.IdleSessionTimeout),
+		"min_idle_session":                int64(o.MinIdleSession),
+		"ensure_idle_session":             int64(o.EnsureIdleSession),
+		"min_idle_session_for_age":        int64(o.MinIdleSessionForAge),
+		"ensure_idle_session_create_rate": int64(o.EnsureIdleSessionCreateRate),
+		"heartbeat":                       int64(o.Heartbeat),
+		"max_connection_lifetime":         int64(o.MaxConnectionLifetime),
+		"connection_lifetime_jitter":      int64(o.ConnectionLifetimeJitter),
+		"close_after_idle":                int64(o.CloseAfterIdle),
+		"close_after_lifetime":            int64(o.CloseAfterLifetime),
+	} {
+		if value < 0 {
+			return E.New(name, " is negative")
+		}
+	}
+	return nil
 }

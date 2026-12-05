@@ -49,17 +49,17 @@ func TestNewURLTestValidatesLatencyOffset(t *testing.T) {
 func TestLoadBalanceLatencyOffsetShiftsRanking(t *testing.T) {
 	t.Parallel()
 	lb := newHealthFixture(t, map[string]uint16{"a": 50, "b": 80})
-	lb.topNPrimary = 1
+	lb.testSettings().topNPrimary = 1
 
 	candidates := lb.computeCandidates(nil, true)
 	require.Equal(t, "a", candidates[0].Tag)
 
-	lb.latencyOffset = map[string]int32{"a": 40}
+	lb.testSettings().latencyOffset = map[string]int32{"a": 40}
 	candidates = lb.computeCandidates(nil, true)
 	require.Len(t, candidates, 1)
 	require.Equal(t, "b", candidates[0].Tag, "a ranks as 90ms against b's 80ms")
 
-	lb.latencyOffset = map[string]int32{"b": -40}
+	lb.testSettings().latencyOffset = map[string]int32{"b": -40}
 	candidates = lb.computeCandidates(nil, true)
 	require.Equal(t, "b", candidates[0].Tag, "b ranks as 40ms against a's 50ms")
 	require.Equal(t, uint16(80), candidates[0].Latency, "the measured latency is not shifted")
@@ -70,8 +70,8 @@ func TestLoadBalanceLatencyOffsetShiftsRanking(t *testing.T) {
 func TestLoadBalanceLatencyOffsetBelowZero(t *testing.T) {
 	t.Parallel()
 	lb := newHealthFixture(t, map[string]uint16{"a": 10, "b": 30})
-	lb.topNPrimary = 1
-	lb.latencyOffset = map[string]int32{"b": -1000}
+	lb.testSettings().topNPrimary = 1
+	lb.testSettings().latencyOffset = map[string]int32{"b": -1000}
 	candidates := lb.computeCandidates(nil, true)
 	require.Equal(t, "b", candidates[0].Tag)
 	require.Equal(t, float64(-970), candidates[0].Score)
@@ -82,8 +82,8 @@ func TestLoadBalanceLatencyOffsetBelowZero(t *testing.T) {
 func TestLoadBalanceLatencyOffsetDoesNotAffectHealth(t *testing.T) {
 	t.Parallel()
 	lb := newHealthFixture(t, map[string]uint16{"a": 50, "slow": 2000})
-	lb.timeout = time.Second
-	lb.latencyOffset = map[string]int32{"slow": -1900}
+	lb.testSettings().timeout = time.Second
+	lb.testSettings().latencyOffset = map[string]int32{"slow": -1900}
 	candidates := lb.computeCandidates(nil, true)
 	require.Len(t, candidates, 1)
 	require.Equal(t, "a", candidates[0].Tag)
@@ -94,17 +94,17 @@ func TestLoadBalanceLatencyOffsetDoesNotAffectHealth(t *testing.T) {
 func TestLoadBalanceLatencyOffsetWithTolerance(t *testing.T) {
 	t.Parallel()
 	lb := newHealthFixture(t, map[string]uint16{"a": 50, "b": 45})
-	lb.topNPrimary = 1
-	lb.tolerance = 10
-	lb.latencyOffset = map[string]int32{"a": -20}
+	lb.testSettings().topNPrimary = 1
+	lb.testSettings().tolerance = 10
+	lb.testSettings().latencyOffset = map[string]int32{"a": -20}
 	previous := lb.computeCandidates(nil, true)
 	require.Equal(t, "a", previous[0].Tag, "a ranks as 30ms")
 
-	lb.latencyOffset = map[string]int32{"a": -5}
+	lb.testSettings().latencyOffset = map[string]int32{"a": -5}
 	candidates := lb.computeCandidates(previous, true)
 	require.Equal(t, "a", candidates[0].Tag, "45 against 45 keeps the incumbent")
 
-	lb.latencyOffset = map[string]int32{"a": 10}
+	lb.testSettings().latencyOffset = map[string]int32{"a": 10}
 	candidates = lb.computeCandidates(previous, true)
 	require.Equal(t, "b", candidates[0].Tag, "60 against 45 is beyond the tolerance")
 }
@@ -130,7 +130,7 @@ func TestLoadBalanceLatencyOffsetOrdersFailover(t *testing.T) {
 	// Without offsets: B(20) A(80) C(none) | D(15) E(40).
 	require.Equal(t, "B,A,C,D,E", attemptTags(f.lb.failoverAttempts(nil, N.NetworkTCP)))
 
-	f.lb.latencyOffset = map[string]int32{"B": 100, "E": -30}
+	f.lb.testSettings().latencyOffset = map[string]int32{"B": 100, "E": -30}
 	require.Equal(t, "A,B,C,E,D", attemptTags(f.lb.failoverAttempts(nil, N.NetworkTCP)))
 }
 

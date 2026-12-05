@@ -189,18 +189,19 @@ func TestLoadBalanceSessionModeRanksPerConnection(t *testing.T) {
 	storeDelay(history, "a", 200)
 	storeDelay(history, "b", 200)
 	storeDelay(history, "c", 15)
-	lb := &LoadBalance{
+	lb := withSettings(&LoadBalance{
 		logger:           log.NewNOPFactory().Logger(),
 		history:          history,
 		interruptGroup:   interrupt.NewGroup(),
 		primaryTags:      []string{"a", "b", "c"},
 		primaryOutbounds: map[string]adapter.Outbound{"a": a, "b": b, "c": c},
 		backupOutbounds:  map[string]adapter.Outbound{},
-		topNPrimary:      1,
-		strategy:         "random",
-		emptyPoolAction:  "error",
-		sessionLatency:   true,
-	}
+	}, loadBalanceSettings{
+		topNPrimary:     1,
+		strategy:        "random",
+		emptyPoolAction: "error",
+		sessionLatency:  true,
+	})
 	lb.rebuildSnapshot()
 	published := lb.snapshot.Load()
 	require.Equal(t, "c", published.Candidates[0].Tag)

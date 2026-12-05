@@ -18,11 +18,11 @@ func (l *LoadBalance) newLatencyRecorder() *transportstats.Recorder {
 // latencyRecorder returns the member's health check history, creating it on
 // first use. It returns nil when no configured key reads the history.
 func (l *LoadBalance) latencyRecorder(tag string) *transportstats.Recorder {
+	l.latencyStatsMu.Lock()
+	defer l.latencyStatsMu.Unlock()
 	if l.latencyStats == nil {
 		return nil
 	}
-	l.latencyStatsMu.Lock()
-	defer l.latencyStatsMu.Unlock()
 	recorder := l.latencyStats[tag]
 	if recorder == nil {
 		recorder = l.newLatencyRecorder()
@@ -35,9 +35,6 @@ func (l *LoadBalance) latencyRecorder(tag string) *transportstats.Recorder {
 // creating it, so that scoring does not allocate for members that never
 // reported a delay.
 func (l *LoadBalance) latencyRecorderIfExists(tag string) *transportstats.Recorder {
-	if l.latencyStats == nil {
-		return nil
-	}
 	l.latencyStatsMu.Lock()
 	defer l.latencyStatsMu.Unlock()
 	return l.latencyStats[tag]

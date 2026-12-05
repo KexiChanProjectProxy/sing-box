@@ -22,7 +22,7 @@ func TestMemberProbeUsesNestedSnapshotMin(t *testing.T) {
 		},
 	})
 	parent := &LoadBalance{history: urltest.NewHistoryStorage()}
-	delay, _, action := parent.memberProbe(child)
+	delay, _, action := parent.memberProbe(child, false)
 	if action != probeUseCache {
 		t.Fatalf("action %d want probeUseCache", action)
 	}
@@ -43,7 +43,7 @@ func TestMemberProbeSkipsNestedSeed(t *testing.T) {
 	}
 	child.seedInitialSnapshot()
 	parent := &LoadBalance{history: urltest.NewHistoryStorage()}
-	delay, _, action := parent.memberProbe(child)
+	delay, _, action := parent.memberProbe(child, false)
 	if action != probeSkip {
 		t.Fatalf("action %d delay %d want probeSkip", action, delay)
 	}
@@ -74,14 +74,15 @@ func TestRebuildSnapshotKeepsSeedWhenNestedPending(t *testing.T) {
 		},
 	}
 	child.seedInitialSnapshot()
-	parent := &LoadBalance{
+	parent := withSettings(&LoadBalance{
 		primaryTags: []string{"child"},
 		primaryOutbounds: map[string]adapter.Outbound{
 			"child": child,
 		},
+		history: urltest.NewHistoryStorage(),
+	}, loadBalanceSettings{
 		emptyPoolAction: "error",
-		history:         urltest.NewHistoryStorage(),
-	}
+	})
 	parent.seedInitialSnapshot()
 	parent.rebuildSnapshot()
 	got, err := parent.selectCandidate(adapter.InboundContext{})
@@ -103,16 +104,17 @@ func TestRebuildSnapshotRanksNestedByMinLatency(t *testing.T) {
 	fast.snapshot.Store(&CandidateSnapshot{
 		Candidates: []Candidate{{Tag: "f1", Latency: 50, Outbound: &seedStub{tag: "f1"}}},
 	})
-	parent := &LoadBalance{
+	parent := withSettings(&LoadBalance{
 		primaryTags: []string{"slow", "fast"},
 		primaryOutbounds: map[string]adapter.Outbound{
 			"slow": slow,
 			"fast": fast,
 		},
-		topNPrimary:    1,
 		history:        urltest.NewHistoryStorage(),
 		interruptGroup: interrupt.NewGroup(),
-	}
+	}, loadBalanceSettings{
+		topNPrimary: 1,
+	})
 	parent.seedInitialSnapshot()
 	parent.rebuildSnapshot()
 	if parent.now() != "fast" {
@@ -126,8 +128,7 @@ func TestHealthyCandidatesScoresWithLatencyWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lb := &LoadBalance{
-		sorter:       memberSorter,
+	lb := withSettings(&LoadBalance{
 		latencyStats: make(map[string]*transportstats.Recorder),
 		history:      urltest.NewHistoryStorage(),
 		primaryTags:  []string{"a", "b"},
@@ -135,14 +136,16 @@ func TestHealthyCandidatesScoresWithLatencyWindow(t *testing.T) {
 			"a": &seedStub{tag: "a"},
 			"b": &seedStub{tag: "b"},
 		},
-	}
+	}, loadBalanceSettings{
+		sorter: memberSorter,
+	})
 	now := time.Now()
 	lb.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: now, Delay: 50})
 	lb.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: now, Delay: 10})
 	lb.observeDelay("b", 100)
 	lb.observeDelay("b", 100)
 	lb.observeDelay("b", 10)
-	got := lb.healthyCandidates(lb.primaryTags, lb.primaryOutbounds, true, false)
+	got := lb.healthyCandidates(lb.cfg(), lb.primaryTags, lb.primaryOutbounds, true, false)
 
 	var candidateB *Candidate
 	for i := range got {

@@ -8,6 +8,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/json"
 	N "github.com/sagernet/sing/common/network"
 )
 
@@ -76,6 +77,22 @@ type OutboundWithPreferDomain interface {
 type OutboundWithOverrideIP interface {
 	Outbound
 	OverrideIP() *option.OverrideIPOptions
+}
+
+// OutboundWithRuntimeOptions is implemented by outbounds whose options can
+// change while they run, through the Clash API. Changes are not written back
+// to the configuration.
+type OutboundWithRuntimeOptions interface {
+	Outbound
+	// RuntimeOptions returns the effective value of every option that can
+	// change, defaults included, as a JSON-encodable value.
+	RuntimeOptions() any
+	// PrepareRuntimeOptions validates patch, a JSON object of the options to
+	// change, against the current options, and returns a function that
+	// applies it. Nothing changes until that function runs, so that a caller
+	// can validate several updates before applying any. Applying fails only
+	// when the outbound can no longer take changes, such as once it closed.
+	PrepareRuntimeOptions(patch map[string]json.RawMessage) (func() error, error)
 }
 
 type OutboundWithMultiplex interface {

@@ -2,6 +2,16 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.6
+
+* Clash API 新增[运行时选项](/configuration/experimental/clash-api/#runtime-options)：`GET` 与 `PATCH /runtime/outbounds/{name}` 以及批量 `PATCH /runtime/outbounds`，无需重启即可读取和修改运行中的 `loadbalance`（成员以外的所有选项）或 `anytls` 出站（会话选项）。
+  更新为部分更新，按配置规则校验，要么全部应用要么都不应用，且不写回配置。
+  在 AnyTLS 出站上设置 `min_idle_session` 和 `ensure_idle_session` 会立即关闭多余的空闲会话，新的 `heartbeat` 立即作用于已打开的会话
+* `loadbalance` 拒绝负的 `interval`、`timeout`、`idle_timeout`、`top_n.primary` 或 `hash.virtual_nodes`；负的 `interval` 此前会在第一个经过该分组的连接时使 sing-box 崩溃
+* `loadbalance` 新增 [`periodic_probe`](/configuration/outbound/loadbalance/#periodic_probe)：`pool` 将周期健康检查限制在当前候选池，`off` 关闭周期检查（包括启动时的检查）
+* 通过 Clash API 请求的 `loadbalance` 健康检查（`GET /group/{name}/delay`）会同时探测所有成员，并等待正在运行的检查完成，而不是返回空结果。
+  此前它会复用不到半个 `interval` 的结果，且每次只探测十个成员
+
 #### 1.14.4.5
 
 * 每个版本另附三个 Android 库，每个 ABI 一个：`libbox-full-<version>-android-arm64-v8a.aar`、`-armeabi-v7a.aar` 与 `-x86_64.aar`。

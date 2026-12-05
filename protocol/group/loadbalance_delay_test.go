@@ -14,10 +14,11 @@ func newLatencyWindowBalance(t *testing.T) *LoadBalance {
 	t.Helper()
 	memberSorter, err := newSorter(map[string]float64{"latency_avg_1m": 1})
 	require.NoError(t, err)
-	return &LoadBalance{
-		sorter:       memberSorter,
+	return withSettings(&LoadBalance{
 		latencyStats: make(map[string]*transportstats.Recorder),
-	}
+	}, loadBalanceSettings{
+		sorter: memberSorter,
+	})
 }
 
 func TestObserveDelayRecordsLatency(t *testing.T) {
@@ -44,7 +45,7 @@ func TestResetWindowDropsLatency(t *testing.T) {
 func TestLatencyWindowDisabledWhenUnused(t *testing.T) {
 	t.Parallel()
 	// The default sorter reads only the latest delay, so no history is kept.
-	lb := &LoadBalance{sorter: defaultSorter()}
+	lb := withSettings(&LoadBalance{}, loadBalanceSettings{sorter: defaultSorter()})
 	lb.observeDelay("x", 100)
 	lb.resetWindow("x")
 	require.Nil(t, lb.latencyRecorderIfExists("x"))
@@ -93,14 +94,14 @@ func TestWeightedDelayScoreMatchesOldBlend(t *testing.T) {
 	memberSorter, err := newSorter(options.SorterWeights())
 	require.NoError(t, err)
 
-	lb := &LoadBalance{sorter: memberSorter, latencyStats: make(map[string]*transportstats.Recorder)}
+	lb := withSettings(&LoadBalance{latencyStats: make(map[string]*transportstats.Recorder)}, loadBalanceSettings{sorter: memberSorter})
 	// Three samples averaging 70, with the latest at 10.
 	lb.observeDelay("a", 100)
 	lb.observeDelay("a", 100)
 	lb.observeDelay("a", 10)
 
 	candidates := []Candidate{{Tag: "a", Latency: 10}}
-	lb.scoreCandidates(candidates, false)
+	lb.scoreCandidates(lb.cfg(), candidates, false)
 	// (70 + 10) / 2 = 40, the value the old sample window produced.
 	require.InDelta(t, 40, candidates[0].Score, 1e-9)
 }

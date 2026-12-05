@@ -37,13 +37,16 @@
   "prefer_domain": false,
   "override_ip": "",
   "latency_mode": "url_test",
-  "latency_offset": {}
+  "latency_offset": {},
+  "periodic_probe": "all"
 }
 ```
 
 !!! quote ""
 
     The group is visible in the [Clash API](/configuration/experimental/clash-api/) (`now` / `all`). `now` is the best-ranked candidate, or the first primary before the first health result. Members cannot be selected through the API.
+
+    Every field except `primary_outbounds`, `backup_outbounds` and the deprecated `weighted_delay` can be changed while sing-box runs, through the Clash API's [runtime options](/configuration/experimental/clash-api/#runtime-options).
 
 ### Fields
 
@@ -351,6 +354,22 @@ Members without a key have no offset.
 To adjust a nested group as a whole, give it an offset in the parent group under its own tag; offsets configured inside the nested group only shift the ranking inside it.
 
 When an offset is configured, the `loadbalance.score` debug event is logged even with the default sorter, and lists the offset as `latency_offset`.
+
+#### periodic_probe
+
+==Optional==
+
+Which members the group's own health checks probe every `interval`:
+
+| Value | Behavior |
+|-------|----------|
+| `all` (default) | Every member, including the check right after startup. |
+| `pool` | Only the members of the current candidate pool. The others keep their last delay until a full check measures them again. |
+| `off` | None. Nothing is probed at startup either, so the pool stays the startup seed until a check is requested. |
+
+A health check requested through the Clash API (`GET /group/{tag}/delay`) always probes every member, whatever this is set to. A delay is never discarded for its age: it stays until a probe replaces it, or a failed probe or dial removes it.
+
+With `pool`, members outside the pool, backups included, are measured only by a check requested through the Clash API, or once the pool is empty, when the next check probes every member.
 
 #### interrupt_exist_connections
 

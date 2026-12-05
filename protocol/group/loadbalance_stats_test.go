@@ -113,14 +113,15 @@ func newStatsBalance(t *testing.T, weights map[string]float64, members map[strin
 	for tag := range members {
 		tags = append(tags, tag)
 	}
-	lb := &LoadBalance{
-		sorter:           memberSorter,
+	lb := withSettings(&LoadBalance{
 		logger:           log.NewNOPFactory().Logger(),
 		primaryTags:      tags,
 		primaryOutbounds: members,
 		backupOutbounds:  map[string]adapter.Outbound{},
 		outbound:         &stubManager{outbounds: members},
-	}
+	}, loadBalanceSettings{
+		sorter: memberSorter,
+	})
 	if memberSorter.usesLatencyWindow {
 		lb.latencyStats = make(map[string]*transportstats.Recorder)
 	}
@@ -134,7 +135,7 @@ func TestEnableTransportStatsOnlyEnablesConfiguredDirections(t *testing.T) {
 		map[string]adapter.Outbound{"a": member})
 	lb.enableTransportStats()
 	require.Equal(t, []adapter.TransportStatsDirection{adapter.TransportStatsClient}, member.enabledDirections())
-	require.True(t, lb.statsEnabled)
+	require.True(t, lb.statsEnabled.Load())
 }
 
 func TestEnableTransportStatsEnablesBothDirections(t *testing.T) {
@@ -155,7 +156,7 @@ func TestEnableTransportStatsSkippedWithoutTransportKeys(t *testing.T) {
 		map[string]adapter.Outbound{"a": member})
 	lb.enableTransportStats()
 	require.Empty(t, member.enabledDirections(), "a latency only sorter must not start collection")
-	require.False(t, lb.statsEnabled)
+	require.False(t, lb.statsEnabled.Load())
 }
 
 // A nested group carries traffic through one of its own members, so collection
@@ -167,14 +168,15 @@ func TestEnableTransportStatsDescendsIntoNestedGroups(t *testing.T) {
 	nested := &groupStub{seedStub: seedStub{tag: "nested"}, members: []string{"leaf-a", "leaf-b"}, current: "leaf-a"}
 	members := map[string]adapter.Outbound{"nested": nested, "leaf-a": leafA, "leaf-b": leafB}
 	linkGroupStubs(members)
-	lb := &LoadBalance{
-		sorter:           mustSorter(t, map[string]float64{"client_rtt": 1}),
+	lb := withSettings(&LoadBalance{
 		logger:           log.NewNOPFactory().Logger(),
 		primaryTags:      []string{"nested"},
 		primaryOutbounds: map[string]adapter.Outbound{"nested": nested},
 		backupOutbounds:  map[string]adapter.Outbound{},
 		outbound:         &stubManager{outbounds: members},
-	}
+	}, loadBalanceSettings{
+		sorter: mustSorter(t, map[string]float64{"client_rtt": 1}),
+	})
 	lb.enableTransportStats()
 	require.Len(t, leafA.enabledDirections(), 1, "every reachable leaf must collect, not only the current one")
 	require.Len(t, leafB.enabledDirections(), 1)
@@ -186,14 +188,15 @@ func TestEnableTransportStatsSurvivesGroupCycle(t *testing.T) {
 	cyclic := &groupStub{seedStub: seedStub{tag: "loop"}, members: []string{"loop"}, current: "loop"}
 	members := map[string]adapter.Outbound{"loop": cyclic}
 	linkGroupStubs(members)
-	lb := &LoadBalance{
-		sorter:           mustSorter(t, map[string]float64{"client_rtt": 1}),
+	lb := withSettings(&LoadBalance{
 		logger:           log.NewNOPFactory().Logger(),
 		primaryTags:      []string{"loop"},
 		primaryOutbounds: members,
 		backupOutbounds:  map[string]adapter.Outbound{},
 		outbound:         &stubManager{outbounds: members},
-	}
+	}, loadBalanceSettings{
+		sorter: mustSorter(t, map[string]float64{"client_rtt": 1}),
+	})
 	done := make(chan struct{})
 	go func() {
 		lb.enableTransportStats()
@@ -217,7 +220,7 @@ func TestScoreCandidatesReadsTheRequestedDirection(t *testing.T) {
 	lb.enableTransportStats()
 
 	candidates := []Candidate{{Tag: "a", Outbound: member, Latency: 5}}
-	lb.scoreCandidates(candidates, false)
+	lb.scoreCandidates(lb.cfg(), candidates, false)
 	require.InDelta(t, 11, candidates[0].Score, 1e-9, "client_rtt must read the client reader")
 }
 
@@ -230,22 +233,23 @@ func TestScoreCandidatesResolvesNestedGroupSelection(t *testing.T) {
 	nested := &groupStub{seedStub: seedStub{tag: "nested"}, members: []string{"leaf-a", "leaf-b"}, current: "leaf-a"}
 	members := map[string]adapter.Outbound{"nested": nested, "leaf-a": leafA, "leaf-b": leafB}
 	linkGroupStubs(members)
-	lb := &LoadBalance{
-		sorter:           mustSorter(t, map[string]float64{"client_rtt": 1}),
+	lb := withSettings(&LoadBalance{
 		logger:           log.NewNOPFactory().Logger(),
 		primaryTags:      []string{"nested"},
 		primaryOutbounds: map[string]adapter.Outbound{"nested": nested},
 		backupOutbounds:  map[string]adapter.Outbound{},
 		outbound:         &stubManager{outbounds: members},
-	}
+	}, loadBalanceSettings{
+		sorter: mustSorter(t, map[string]float64{"client_rtt": 1}),
+	})
 	lb.enableTransportStats()
 
 	candidates := []Candidate{{Tag: "nested", Outbound: nested, Latency: 5}}
-	lb.scoreCandidates(candidates, false)
+	lb.scoreCandidates(lb.cfg(), candidates, false)
 	require.InDelta(t, 20, candidates[0].Score, 1e-9, "a nested group is scored on its current selection")
 
 	nested.current = "leaf-b"
-	lb.scoreCandidates(candidates, false)
+	lb.scoreCandidates(lb.cfg(), candidates, false)
 	require.InDelta(t, 80, candidates[0].Score, 1e-9, "the selection is re-resolved on each scoring round")
 }
 
@@ -256,7 +260,7 @@ func TestScoreCandidatesWithoutStatsEnabledReadsNothing(t *testing.T) {
 	lb := newStatsBalance(t, map[string]float64{MetricLatency: 1}, map[string]adapter.Outbound{"a": member})
 	lb.enableTransportStats()
 	candidates := []Candidate{{Tag: "a", Outbound: member, Latency: 42}}
-	lb.scoreCandidates(candidates, false)
+	lb.scoreCandidates(lb.cfg(), candidates, false)
 	require.InDelta(t, 42, candidates[0].Score, 1e-9)
 }
 
@@ -334,17 +338,18 @@ func TestSorterNaNScoreRanksLast(t *testing.T) {
 // on the fresh sample alone rather than on anything left over.
 func TestResetWindowThenScoreUsesLatestOnly(t *testing.T) {
 	t.Parallel()
-	lb := &LoadBalance{
-		sorter:       mustSorter(t, map[string]float64{"latency_avg_5m": 0.5, MetricLatency: 0.5}),
+	lb := withSettings(&LoadBalance{
 		latencyStats: make(map[string]*transportstats.Recorder),
-	}
+	}, loadBalanceSettings{
+		sorter: mustSorter(t, map[string]float64{"latency_avg_5m": 0.5, MetricLatency: 0.5}),
+	})
 	lb.observeDelay("a", 900)
 	lb.observeDelay("a", 900)
 	lb.resetWindow("a")
 	lb.observeDelay("a", 40)
 
 	candidates := []Candidate{{Tag: "a", Latency: 40}}
-	lb.scoreCandidates(candidates, false)
+	lb.scoreCandidates(lb.cfg(), candidates, false)
 	require.InDelta(t, 40, candidates[0].Score, 1e-9, "the pre-reset samples must not survive")
 }
 
@@ -356,16 +361,17 @@ func TestLatencyWindowKeysCoverDifferentSpans(t *testing.T) {
 	t.Parallel()
 	scoreWithKey := func(key string) float64 {
 		clock := &testClock{now: time.Unix(1700000000, 0)}
-		lb := &LoadBalance{
-			sorter:                 mustSorter(t, map[string]float64{key: 1}),
+		lb := withSettings(&LoadBalance{
 			latencyStats:           make(map[string]*transportstats.Recorder),
 			latencyRecorderFactory: func() *transportstats.Recorder { return transportstats.NewRecorderWithClock(clock.Now) },
-		}
+		}, loadBalanceSettings{
+			sorter: mustSorter(t, map[string]float64{key: 1}),
+		})
 		lb.observeDelay("a", 400)
 		clock.advance(4 * time.Minute)
 		lb.observeDelay("a", 20)
 		candidates := []Candidate{{Tag: "a", Latency: 20}}
-		lb.scoreCandidates(candidates, false)
+		lb.scoreCandidates(lb.cfg(), candidates, false)
 		return candidates[0].Score
 	}
 	require.InDelta(t, 20, scoreWithKey("latency_avg_1m"), 1e-9,
@@ -399,12 +405,13 @@ func TestLoadBalanceLatencyStatsConcurrent(t *testing.T) {
 	for _, tag := range tags {
 		members[tag] = &seedStub{tag: tag}
 	}
-	lb := &LoadBalance{
-		sorter:           mustSorter(t, map[string]float64{"latency_avg_1m": 1, MetricLatency: 1}),
+	lb := withSettings(&LoadBalance{
 		latencyStats:     make(map[string]*transportstats.Recorder),
 		primaryTags:      tags,
 		primaryOutbounds: members,
-	}
+	}, loadBalanceSettings{
+		sorter: mustSorter(t, map[string]float64{"latency_avg_1m": 1, MetricLatency: 1}),
+	})
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
@@ -429,7 +436,7 @@ func TestLoadBalanceLatencyStatsConcurrent(t *testing.T) {
 				for _, tag := range tags {
 					candidates = append(candidates, Candidate{Tag: tag, Latency: 50})
 				}
-				lb.scoreCandidates(candidates, false)
+				lb.scoreCandidates(lb.cfg(), candidates, false)
 			}
 		}()
 	}
@@ -442,7 +449,7 @@ func TestLoadBalanceLatencyStatsConcurrent(t *testing.T) {
 func TestHealthyCandidatesNeverEmitsZeroLatency(t *testing.T) {
 	t.Parallel()
 	lb := newHealthFixture(t, map[string]uint16{"a": 0, "b": 120, "c": 0, "d": 30})
-	got := lb.healthyCandidates(lb.primaryTags, lb.primaryOutbounds, true, false)
+	got := lb.healthyCandidates(lb.cfg(), lb.primaryTags, lb.primaryOutbounds, true, false)
 	require.Len(t, got, 2)
 	for _, candidate := range got {
 		require.NotZero(t, candidate.Latency)
@@ -464,7 +471,7 @@ func TestDefaultSorterMatchesLatencyRankingProperty(t *testing.T) {
 			delays[string(rune('a'+i))] = uint16(random.Intn(4)*random.Intn(65535) + 1)
 		}
 		lb := newHealthFixture(t, delays)
-		got := lb.healthyCandidates(lb.primaryTags, lb.primaryOutbounds, true, false)
+		got := lb.healthyCandidates(lb.cfg(), lb.primaryTags, lb.primaryOutbounds, true, false)
 
 		want := make([]Candidate, len(got))
 		copy(want, got)
@@ -496,12 +503,13 @@ func newHealthFixture(t *testing.T, delays map[string]uint16) *LoadBalance {
 		history.StoreURLTestHistory(tag, &adapter.URLTestHistory{Time: now, Delay: delay})
 	}
 	sort.Strings(tags)
-	return &LoadBalance{
-		sorter:           defaultSorter(),
+	return withSettings(&LoadBalance{
 		history:          history,
 		primaryTags:      tags,
 		primaryOutbounds: members,
-	}
+	}, loadBalanceSettings{
+		sorter: defaultSorter(),
+	})
 }
 
 func newLoadBalanceForTest(t *testing.T, options option.LoadBalanceOutboundOptions) (*LoadBalance, error) {
@@ -666,13 +674,13 @@ func newCapturingLogger() (log.StructuredLogger, *eventRecorder) {
 func TestScoreCandidatesLogsBreakdownOnlyForConfiguredSorter(t *testing.T) {
 	t.Parallel()
 	logger, events := newCapturingLogger()
-	lb := &LoadBalance{sorter: mustSorter(t, map[string]float64{MetricLatency: 1, "client_rtt": 1}), logger: logger}
-	lb.scoreCandidates([]Candidate{{Tag: "a", Latency: 10}}, false)
+	lb := withSettings(&LoadBalance{logger: logger}, loadBalanceSettings{sorter: mustSorter(t, map[string]float64{MetricLatency: 1, "client_rtt": 1})})
+	lb.scoreCandidates(lb.cfg(), []Candidate{{Tag: "a", Latency: 10}}, false)
 	require.True(t, events.has("loadbalance.score"))
 
 	defaultLogger, defaultEvents := newCapturingLogger()
-	plain := &LoadBalance{sorter: defaultSorter(), logger: defaultLogger}
-	plain.scoreCandidates([]Candidate{{Tag: "a", Latency: 10}}, false)
+	plain := withSettings(&LoadBalance{logger: defaultLogger}, loadBalanceSettings{sorter: defaultSorter()})
+	plain.scoreCandidates(plain.cfg(), []Candidate{{Tag: "a", Latency: 10}}, false)
 	require.False(t, defaultEvents.has("loadbalance.score"), "the default sorter has nothing to explain")
 }
 
@@ -682,8 +690,8 @@ func TestRebuildSnapshotConcurrent(t *testing.T) {
 	t.Parallel()
 	lb := newHealthFixture(t, map[string]uint16{"a": 40, "b": 90, "c": 20, "d": 60})
 	lb.interruptGroup = interrupt.NewGroup()
-	lb.topNPrimary = 2
-	lb.tolerance = 10
+	lb.testSettings().topNPrimary = 2
+	lb.testSettings().tolerance = 10
 
 	var wg sync.WaitGroup
 	for i := 0; i < 6; i++ {
@@ -737,10 +745,10 @@ func TestTopNKeepsIncumbentOnTiedScoresWithinTolerance(t *testing.T) {
 func TestRebuildSnapshotUnreportableSorterFollowsLatency(t *testing.T) {
 	t.Parallel()
 	lb := newHealthFixture(t, map[string]uint16{"a": 50, "b": 100})
-	lb.sorter = mustSorter(t, map[string]float64{"server_loss_rate_1m": 20})
+	lb.testSettings().sorter = mustSorter(t, map[string]float64{"server_loss_rate_1m": 20})
 	lb.interruptGroup = interrupt.NewGroup()
-	lb.topNPrimary = 1
-	lb.tolerance = 10
+	lb.testSettings().topNPrimary = 1
+	lb.testSettings().tolerance = 10
 	lb.rebuildSnapshot()
 	require.Equal(t, "a", lb.now())
 
@@ -766,12 +774,13 @@ func TestEnableTransportStatsRevisitsShallowerPath(t *testing.T) {
 		chainHead = tag
 	}
 	linkGroupStubs(members)
-	lb := &LoadBalance{
-		sorter:          mustSorter(t, map[string]float64{"client_rtt": 1}),
+	lb := withSettings(&LoadBalance{
 		logger:          log.NewNOPFactory().Logger(),
 		outbound:        &stubManager{outbounds: members},
 		backupOutbounds: map[string]adapter.Outbound{},
-	}
+	}, loadBalanceSettings{
+		sorter: mustSorter(t, map[string]float64{"client_rtt": 1}),
+	})
 	seen := make(map[string]int)
 	lb.enableTransportStatsOn(members[chainHead], lb.memberSorter().directions, seen, 0)
 	require.Empty(t, leaf.enabledDirections(), "the deep path is cut off before the leaf")

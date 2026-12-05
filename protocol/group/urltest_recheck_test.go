@@ -67,18 +67,18 @@ func TestURLTestReprobesAtNextTick(t *testing.T) {
 // fresh result keeps the time it was measured.
 func TestLoadBalanceLeafReprobesAtNextTick(t *testing.T) {
 	t.Parallel()
-	lb := &LoadBalance{history: urltest.NewHistoryStorage(), interval: recheckInterval}
+	lb := withSettings(&LoadBalance{history: urltest.NewHistoryStorage()}, loadBalanceSettings{interval: recheckInterval})
 	leaf := &seedStub{tag: "a"}
 
 	measured := time.Now().Add(-(recheckInterval - 2*time.Second))
 	lb.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: measured, Delay: 50})
-	if _, _, action := lb.memberProbe(leaf); action != probeHTTP {
+	if _, _, action := lb.memberProbe(leaf, false); action != probeHTTP {
 		t.Fatalf("result one tick old: action %d, want probeHTTP", action)
 	}
 
 	measured = time.Now().Add(-time.Second)
 	lb.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: measured, Delay: 50})
-	delay, at, action := lb.memberProbe(leaf)
+	delay, at, action := lb.memberProbe(leaf, false)
 	if action != probeUseCache || delay != 50 || !at.Equal(measured) {
 		t.Fatalf("fresh result: delay %d at %v action %d, want 50 at %v probeUseCache", delay, at, action, measured)
 	}

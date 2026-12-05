@@ -7,6 +7,7 @@ icon: material/alert-decagram
 * Add [runtime options](/configuration/experimental/clash-api/#runtime-options) to the Clash API: `GET` and `PATCH /runtime/outbounds/{name}`, and a batch `PATCH /runtime/outbounds`, read and change the options of a running `loadbalance` (all but its members) or `anytls` outbound (its session options) without restarting.
   Updates are partial, validated as the configuration is, applied all or none, and not written back to the configuration.
   Setting `min_idle_session` and `ensure_idle_session` on an AnyTLS outbound closes its surplus idle sessions at once, and a new `heartbeat` reaches its open sessions at once
+* `loadbalance` rejects a negative `interval`, `timeout`, `idle_timeout`, `top_n.primary` or `hash.virtual_nodes`; a negative `interval` used to crash sing-box at the first connection through the group
 * Add [`periodic_probe`](/configuration/outbound/loadbalance/#periodic_probe) to `loadbalance`: `pool` limits the periodic health checks to the current candidate pool, and `off` turns them off, including the check at startup
 * A `loadbalance` health check requested through the Clash API (`GET /group/{name}/delay`) probes every member at once and waits for a running check instead of returning nothing.
   It used to reuse results younger than half an `interval`, and probed ten members at a time

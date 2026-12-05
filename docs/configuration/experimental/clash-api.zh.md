@@ -184,7 +184,7 @@ Clash 中的默认模式，默认使用 `Rule`。
 
 #### loadbalance
 
-除 `primary_outbounds`、`backup_outbounds` 和已弃用的 `weighted_delay` 外的所有字段都可以修改。`GET` 将 `weighted_delay` 报告为等价的 `sorter`。
+除 `primary_outbounds`、`backup_outbounds` 和已弃用的 `weighted_delay` 外的所有字段都可以修改。负的时长和数量会被拒绝。在首个健康检查结果之前进行的更新会保留启动时的候选池（未测量的主成员），直到第一次检查替换它。`GET` 将 `weighted_delay` 报告为等价的 `sorter`。
 
 | 字段 | 生效时机 |
 |------|----------|
@@ -196,7 +196,7 @@ Clash 中的默认模式，默认使用 `Rule`。
 | `url` | 下一次健康检查。 |
 | `periodic_probe` | `off` 立即停止定时器。`all` 或 `pool` 在下一个经过该分组的连接时启动定时器，下一次触发按其设置探测。 |
 
-`GET /group/{name}/delay` 按需执行健康检查：无论 `periodic_probe` 如何设置，都会同时探测所有成员（包括刚测过的成员），保存每个结果，并在响应前重新排序候选池。若已有健康检查在运行，会在请求的 `timeout` 内先等待其完成。
+`GET /group/{name}/delay` 按需执行健康检查：无论 `periodic_probe` 如何设置，都会同时探测所有成员（包括刚测过的成员），保存每个结果，并在响应前重新排序候选池。嵌套的 `urltest` 或 `loadbalance` 成员不由父分组探测：父分组使用嵌套分组当前的延迟，如需刷新请先请求嵌套分组自己的检查。若已有健康检查在运行，会在请求的 `timeout` 内先等待其完成。
 `GET /proxies/{name}/delay` 探测单个出站，保存结果，并重新排序所有包含它的分组；探测失败会删除已存储的结果。
 已存储的延迟不会随时间失效，参阅 [`periodic_probe`](/configuration/outbound/loadbalance/#periodic_probe)。
 

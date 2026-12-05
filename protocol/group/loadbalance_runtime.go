@@ -157,26 +157,22 @@ func (l *LoadBalance) cfg() *loadBalanceSettings {
 	return &zeroLoadBalanceSettings
 }
 
-// loadBalanceFixedOptions are the options a runtime update cannot change:
-// the members, and the deprecated weighted_delay, which the effective options
-// report as its sorter equivalent.
-var loadBalanceFixedOptions = []string{"primary_outbounds", "backup_outbounds", "weighted_delay"}
-
-// RuntimeOptions returns the effective value of every option, defaults
-// included.
+// RuntimeOptions returns the effective value of every option that can
+// change, defaults included.
 func (l *LoadBalance) RuntimeOptions() any {
-	return l.cfg().options
+	return l.cfg().options.RuntimeOptions()
 }
 
 // PrepareRuntimeOptions validates patch against the current options and
 // returns a function applying it. See applySettings for when each option
 // takes effect.
 func (l *LoadBalance) PrepareRuntimeOptions(patch map[string]json.RawMessage) (func() error, error) {
-	options, err := option.PatchOptions(l.cfg().options, patch, loadBalanceFixedOptions...)
+	current := l.cfg().options
+	runtime, err := option.PatchOptions(current.RuntimeOptions(), patch, option.LoadBalanceRuntimeFixedOptions...)
 	if err != nil {
 		return nil, err
 	}
-	settings, err := newLoadBalanceSettings(options)
+	settings, err := newLoadBalanceSettings(current.WithRuntimeOptions(runtime))
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +209,11 @@ func (l *LoadBalance) applySettings(settings *loadBalanceSettings) {
 		l.enableTransportStats()
 	}
 	_ = l.group.SetProbeOptions(settings.url, settings.interval, settings.idleTimeout, settings.periodicProbe)
-	l.rebuildSnapshot()
+	// Before the first health result the pool is the unmeasured startup
+	// seed, which ranking would empty; the first check replaces it.
+	if !snapshotAllZeroLatency(l.snapshot.Load()) {
+		l.rebuildSnapshot()
+	}
 }
 
 // poolOutbounds returns the members of the current candidate pool, which a

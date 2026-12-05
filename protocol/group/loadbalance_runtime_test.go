@@ -52,7 +52,7 @@ func patchOf(t *testing.T, content string) map[string]json.RawMessage {
 func TestLoadBalanceRuntimeOptionsReportDefaults(t *testing.T) {
 	t.Parallel()
 	lb := newRuntimeTestGroup(t, option.LoadBalanceOutboundOptions{PrimaryOutbounds: []string{"a", "b"}})
-	options := lb.RuntimeOptions().(option.LoadBalanceOutboundOptions)
+	options := lb.RuntimeOptions().(option.LoadBalanceRuntimeOptions)
 	require.Equal(t, defaultURLTestLink, options.URL)
 	require.Equal(t, badoption.Duration(C.DefaultURLTestInterval), options.Interval)
 	require.Equal(t, badoption.Duration(C.DefaultURLTestIdleTimeout), options.IdleTimeout)
@@ -76,8 +76,7 @@ func TestLoadBalanceRuntimeOptionsReportWeightedDelayAsSorter(t *testing.T) {
 		PrimaryOutbounds: []string{"a"},
 		WeightedDelay:    &option.LoadBalanceWeightedDelayOptions{},
 	})
-	options := lb.RuntimeOptions().(option.LoadBalanceOutboundOptions)
-	require.Nil(t, options.WeightedDelay)
+	options := lb.RuntimeOptions().(option.LoadBalanceRuntimeOptions)
 	require.Equal(t, map[string]float64{"latency": 0.5, "latency_avg_5m": 0.5}, options.Sorter)
 	// Patching any field keeps the translated sorter valid.
 	apply, err := lb.PrepareRuntimeOptions(patchOf(t, `{"tolerance": 20}`))
@@ -124,7 +123,7 @@ func TestLoadBalanceRuntimeOptionsPatch(t *testing.T) {
 	apply, err = lb.PrepareRuntimeOptions(patchOf(t, `{"strategy": null, "latency_offset": null}`))
 	require.NoError(t, err)
 	require.NoError(t, apply())
-	require.Equal(t, "consistent_hash", lb.RuntimeOptions().(option.LoadBalanceOutboundOptions).Strategy)
+	require.Equal(t, "consistent_hash", lb.RuntimeOptions().(option.LoadBalanceRuntimeOptions).Strategy)
 	require.Empty(t, lb.cfg().latencyOffset)
 }
 
@@ -144,6 +143,12 @@ func TestLoadBalanceRuntimeOptionsRejectInvalid(t *testing.T) {
 		`{"prefer_domain": true, "override_ip": {"server": "x"}}`,
 		`{"no_such_field": 1}`,
 		`{"tolerance": "ten"}`,
+		`{"interval": "-1s"}`,
+		`{"timeout": "-1s"}`,
+		`{"idle_timeout": "-1s"}`,
+		`{"top_n": {"primary": -1}}`,
+		`{"top_n": {"primry": 1}}`,
+		`{"hash": {"key_part": ["src_ip"]}}`,
 	} {
 		_, err := lb.PrepareRuntimeOptions(patchOf(t, patch))
 		require.Error(t, err, patch)
@@ -254,4 +259,56 @@ func TestURLTestGroupOnDemandCheckWaits(t *testing.T) {
 	group.checkAccess.Unlock()
 	<-done
 	require.Equal(t, "a", recorder.got())
+}
+
+func TestLoadBalanceRuntimeOptionsEncodeEveryField(t *testing.T) {
+	t.Parallel()
+	lb := newRuntimeTestGroup(t, option.LoadBalanceOutboundOptions{PrimaryOutbounds: []string{"a"}})
+	content, err := json.Marshal(lb.RuntimeOptions())
+	require.NoError(t, err)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(content, &fields))
+	for _, name := range []string{"interrupt_exist_connections", "prefer_domain", "override_ip", "latency_offset", "top_n", "hash"} {
+		require.Contains(t, fields, name)
+	}
+	require.NotContains(t, fields, "primary_outbounds")
+	require.JSONEq(t, `{"primary": 0}`, string(fields["top_n"]))
+	require.JSONEq(t, `{"key_parts": [], "virtual_nodes": 100, "on_empty_key": "random", "key_salt": ""}`, string(fields["hash"]))
+}
+
+// An update before the first health result keeps the unmeasured startup
+// seed, which ranking would otherwise empty.
+func TestLoadBalanceRuntimeOptionsKeepStartupSeed(t *testing.T) {
+	t.Parallel()
+	f := newFailoverFixture([]memberSpec{{tag: "a"}, {tag: "b"}}, nil)
+	lb := f.lb
+	lb.group = &URLTestGroup{history: lb.history, logger: lb.logger}
+	lb.testSettings().options = option.LoadBalanceOutboundOptions{PrimaryOutbounds: []string{"a", "b"}}
+	lb.seedInitialSnapshot()
+	apply, err := lb.PrepareRuntimeOptions(patchOf(t, `{"strategy": "random"}`))
+	require.NoError(t, err)
+	require.NoError(t, apply())
+	require.Len(t, lb.snapshot.Load().Candidates, 2)
+
+	storeDelay(lb.history, "a", 10)
+	lb.rebuildSnapshot()
+	apply, err = lb.PrepareRuntimeOptions(patchOf(t, `{"top_n": {"primary": 1}}`))
+	require.NoError(t, err)
+	require.NoError(t, apply())
+	require.Len(t, lb.snapshot.Load().Candidates, 1, "measured pools are ranked again")
+}
+
+func TestURLTestGroupNoTickerAfterClose(t *testing.T) {
+	t.Parallel()
+	ctx := service.ContextWithPtr(pause.WithDefaultManager(context.Background()), urltest.NewHistoryStorage())
+	group, err := NewURLTestGroup(ctx, nil, log.NewNOPFactory().Logger(), nil, "", time.Minute, 0, 0, false)
+	require.NoError(t, err)
+	group.periodicProbe = option.PeriodicProbeOff
+	group.PostStart()
+	require.NoError(t, group.Close())
+	require.NoError(t, group.SetProbeOptions("", time.Minute, 0, option.PeriodicProbeAll))
+	group.Touch()
+	group.access.Lock()
+	defer group.access.Unlock()
+	require.Nil(t, group.ticker)
 }

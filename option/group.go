@@ -1,6 +1,7 @@
 package option
 
 import (
+	"maps"
 	"math"
 	"slices"
 
@@ -155,6 +156,21 @@ func (o LoadBalanceOutboundOptions) Check() error {
 	if err := CheckLatencyMode(o.LatencyMode); err != nil {
 		return err
 	}
+	for name, value := range map[string]badoption.Duration{
+		"interval":     o.Interval,
+		"timeout":      o.Timeout,
+		"idle_timeout": o.IdleTimeout,
+	} {
+		if value < 0 {
+			return E.New(name, " is negative")
+		}
+	}
+	if o.TopN != nil && o.TopN.Primary < 0 {
+		return E.New("top_n.primary is negative")
+	}
+	if o.Hash != nil && o.Hash.VirtualNodes < 0 {
+		return E.New("hash.virtual_nodes is negative")
+	}
 	switch o.PeriodicProbe {
 	case "", PeriodicProbeAll, PeriodicProbePool, PeriodicProbeOff:
 	default:
@@ -279,4 +295,120 @@ func (o LoadBalanceOutboundOptions) SorterWeights() map[string]float64 {
 		"latency":        lastWeight / total,
 		"latency_avg_5m": windowWeight / total,
 	}
+}
+
+// LoadBalanceRuntimeOptions are the options of a loadbalance that can change
+// while it runs, through the Clash API: every option but its members and the
+// deprecated weighted_delay. Unlike LoadBalanceOutboundOptions every field is
+// always encoded, so that reading them back shows each effective value.
+type LoadBalanceRuntimeOptions struct {
+	URL                       string                 `json:"url"`
+	Interval                  badoption.Duration     `json:"interval"`
+	Timeout                   badoption.Duration     `json:"timeout"`
+	IdleTimeout               badoption.Duration     `json:"idle_timeout"`
+	Tolerance                 uint16                 `json:"tolerance"`
+	Sorter                    map[string]float64     `json:"sorter"`
+	TopN                      LoadBalanceRuntimeTopN `json:"top_n"`
+	Strategy                  string                 `json:"strategy"`
+	Hash                      LoadBalanceRuntimeHash `json:"hash"`
+	EmptyPoolAction           string                 `json:"empty_pool_action"`
+	InterruptExistConnections bool                   `json:"interrupt_exist_connections"`
+	PreferDomain              bool                   `json:"prefer_domain"`
+	OverrideIP                *OverrideIPOptions     `json:"override_ip"`
+	LatencyMode               string                 `json:"latency_mode"`
+	LatencyOffset             map[string]int32       `json:"latency_offset"`
+	PeriodicProbe             string                 `json:"periodic_probe"`
+}
+
+type LoadBalanceRuntimeTopN struct {
+	Primary int `json:"primary"`
+}
+
+type LoadBalanceRuntimeHash struct {
+	KeyParts     []string `json:"key_parts"`
+	VirtualNodes int      `json:"virtual_nodes"`
+	OnEmptyKey   string   `json:"on_empty_key"`
+	KeySalt      string   `json:"key_salt"`
+}
+
+// LoadBalanceRuntimeFixedOptions are the loadbalance options a runtime update
+// cannot change.
+var LoadBalanceRuntimeFixedOptions = []string{"primary_outbounds", "backup_outbounds", "weighted_delay"}
+
+// RuntimeOptions returns the options that can change, every map and list
+// non-nil so that it encodes as empty rather than null.
+func (o LoadBalanceOutboundOptions) RuntimeOptions() LoadBalanceRuntimeOptions {
+	runtime := LoadBalanceRuntimeOptions{
+		URL:                       o.URL,
+		Interval:                  o.Interval,
+		Timeout:                   o.Timeout,
+		IdleTimeout:               o.IdleTimeout,
+		Tolerance:                 o.Tolerance,
+		Sorter:                    maps.Clone(o.Sorter),
+		Strategy:                  o.Strategy,
+		EmptyPoolAction:           o.EmptyPoolAction,
+		InterruptExistConnections: o.InterruptExistConnections,
+		PreferDomain:              o.PreferDomain,
+		OverrideIP:                o.OverrideIP,
+		LatencyMode:               o.LatencyMode,
+		LatencyOffset:             maps.Clone(o.LatencyOffset),
+		PeriodicProbe:             o.PeriodicProbe,
+	}
+	if o.TopN != nil {
+		runtime.TopN.Primary = o.TopN.Primary
+	}
+	if o.Hash != nil {
+		runtime.Hash = LoadBalanceRuntimeHash{
+			KeyParts:     slices.Clone(o.Hash.KeyParts),
+			VirtualNodes: o.Hash.VirtualNodes,
+			OnEmptyKey:   o.Hash.OnEmptyKey,
+			KeySalt:      o.Hash.KeySalt,
+		}
+	}
+	if runtime.Sorter == nil {
+		runtime.Sorter = map[string]float64{}
+	}
+	if runtime.LatencyOffset == nil {
+		runtime.LatencyOffset = map[string]int32{}
+	}
+	if runtime.Hash.KeyParts == nil {
+		runtime.Hash.KeyParts = []string{}
+	}
+	return runtime
+}
+
+// WithRuntimeOptions returns o with the options that can change replaced by
+// runtime, keeping the members.
+func (o LoadBalanceOutboundOptions) WithRuntimeOptions(runtime LoadBalanceRuntimeOptions) LoadBalanceOutboundOptions {
+	options := LoadBalanceOutboundOptions{
+		PrimaryOutbounds:          o.PrimaryOutbounds,
+		BackupOutbounds:           o.BackupOutbounds,
+		URL:                       runtime.URL,
+		Interval:                  runtime.Interval,
+		Timeout:                   runtime.Timeout,
+		IdleTimeout:               runtime.IdleTimeout,
+		Tolerance:                 runtime.Tolerance,
+		TopN:                      &LoadBalanceTopNOptions{Primary: runtime.TopN.Primary},
+		Strategy:                  runtime.Strategy,
+		EmptyPoolAction:           runtime.EmptyPoolAction,
+		InterruptExistConnections: runtime.InterruptExistConnections,
+		PreferDomain:              runtime.PreferDomain,
+		OverrideIP:                runtime.OverrideIP,
+		LatencyMode:               runtime.LatencyMode,
+		PeriodicProbe:             runtime.PeriodicProbe,
+	}
+	if len(runtime.Sorter) > 0 {
+		options.Sorter = runtime.Sorter
+	}
+	if len(runtime.LatencyOffset) > 0 {
+		options.LatencyOffset = runtime.LatencyOffset
+	}
+	hash := LoadBalanceHashOptions(runtime.Hash)
+	if len(hash.KeyParts) == 0 {
+		hash.KeyParts = nil
+	}
+	if hash.KeyParts != nil || hash.VirtualNodes != 0 || hash.OnEmptyKey != "" || hash.KeySalt != "" {
+		options.Hash = &hash
+	}
+	return options
 }

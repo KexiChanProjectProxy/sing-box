@@ -1,11 +1,13 @@
 package clashapi
 
 import (
+	"io"
 	"net/http"
 	"sort"
 	"sync"
 
 	"github.com/sagernet/sing-box/adapter"
+	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/json"
 
 	"github.com/go-chi/chi/v5"
@@ -94,7 +96,7 @@ func patchRuntimeOutbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var patch map[string]json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || patch == nil {
+	if err := decodeJSONObject(r, &patch); err != nil || patch == nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, newError("request body must be a JSON object"))
 		return
@@ -127,7 +129,7 @@ type runtimeBatchError struct {
 func patchRuntimeOutbounds(server *Server) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var patches map[string]map[string]json.RawMessage
-		if err := json.NewDecoder(r.Body).Decode(&patches); err != nil || patches == nil {
+		if err := decodeJSONObject(r, &patches); err != nil || patches == nil {
 			render.Status(r, http.StatusBadRequest)
 			render.JSON(w, r, newError("request body must be a JSON object of outbound names to option objects"))
 			return
@@ -189,4 +191,22 @@ func patchRuntimeOutbounds(server *Server) http.HandlerFunc {
 		}
 		render.JSON(w, r, render.M{"outbounds": result})
 	}
+}
+
+// decodeJSONObject decodes the request body, which must hold one JSON value
+// and nothing after it.
+func decodeJSONObject(r *http.Request, v any) error {
+	decoder := json.NewDecoder(r.Body)
+	err := decoder.Decode(v)
+	if err != nil {
+		return err
+	}
+	if decoder.More() {
+		return E.New("unexpected data after the JSON object")
+	}
+	_, err = decoder.Token()
+	if err != io.EOF {
+		return E.New("unexpected data after the JSON object")
+	}
+	return nil
 }

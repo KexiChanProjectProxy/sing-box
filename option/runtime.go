@@ -1,6 +1,7 @@
 package option
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -47,7 +48,9 @@ func PatchOptions[T any](current T, patch map[string]json.RawMessage, fixed ...s
 	if err != nil {
 		return patched, err
 	}
-	err = json.Unmarshal(content, &patched)
+	// Unknown fields inside an object are rejected too, as configuration
+	// parsing rejects them.
+	err = json.UnmarshalContextDisallowUnknownFields(context.Background(), content, &patched)
 	if err != nil {
 		return patched, err
 	}

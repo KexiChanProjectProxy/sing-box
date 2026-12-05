@@ -353,8 +353,10 @@ type URLTestGroup struct {
 	updateAccess    sync.Mutex
 	ticker          *time.Ticker
 	// loopStop stops the loopCheck goroutine of the current ticker.
-	loopStop   chan struct{}
-	started    bool
+	loopStop chan struct{}
+	started  bool
+	// closed is set by Close, after which no ticker starts again.
+	closed     bool
 	lastActive common.TypedValue[time.Time]
 }
 
@@ -463,8 +465,10 @@ func (g *URLTestGroup) SetProbeOptions(link string, interval time.Duration, idle
 		return nil
 	}
 	if interval != previousInterval {
-		g.ticker.Reset(interval)
+		// The old callback goes first, so that a wake cannot reset the
+		// ticker to the old interval afterwards.
 		g.pause.UnregisterCallback(g.pauseCallback)
+		g.ticker.Reset(interval)
 		g.pauseCallback = pause.RegisterTicker(g.pause, g.ticker, interval, nil)
 	}
 	return nil
@@ -476,21 +480,22 @@ func (g *URLTestGroup) Touch() {
 	}
 	g.access.Lock()
 	defer g.access.Unlock()
-	if g.ticker != nil {
-		g.lastActive.Store(time.Now())
-		return
-	}
-	if g.periodicOff() {
-		g.lastActive.Store(time.Now())
+	now := time.Now()
+	if g.ticker != nil || g.closed || g.periodicOff() {
+		g.lastActive.Store(now)
 		return
 	}
 	_, interval, _ := g.probeOptions()
+	// A group idle for longer than an interval checks at once; one that
+	// was busy while periodic checks were off waits for the first tick.
+	checkNow := now.Sub(g.lastActive.Load()) > interval
+	g.lastActive.Store(now)
 	ticker := time.NewTicker(interval)
 	stop := make(chan struct{})
 	g.ticker = ticker
 	g.loopStop = stop
 	g.pauseCallback = pause.RegisterTicker(g.pause, ticker, interval, nil)
-	go g.loopCheck(ticker, stop)
+	go g.loopCheck(ticker, stop, checkNow)
 }
 
 // stopLoop stops the ticker and its loopCheck goroutine. g.access must be held.
@@ -509,6 +514,7 @@ func (g *URLTestGroup) stopLoop() {
 func (g *URLTestGroup) Close() error {
 	g.access.Lock()
 	defer g.access.Unlock()
+	g.closed = true
 	g.stopLoop()
 	return nil
 }
@@ -596,9 +602,8 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
 	return minOutbound, true
 }
 
-func (g *URLTestGroup) loopCheck(ticker *time.Ticker, closeChan <-chan struct{}) {
-	if _, interval, _ := g.probeOptions(); time.Since(g.lastActive.Load()) > interval {
-		g.lastActive.Store(time.Now())
+func (g *URLTestGroup) loopCheck(ticker *time.Ticker, closeChan <-chan struct{}, checkNow bool) {
+	if checkNow {
 		g.CheckOutbounds(g.ctx, false)
 	}
 	for {

@@ -331,8 +331,9 @@ type URLTestGroup struct {
 	periodicProbe string
 	probeScope    func() []adapter.Outbound
 	history       *urltest.HistoryStorage
-	// checkAccess is held by a running check. A periodic check skips its
-	// round when another check runs, and a forced one waits for it.
+	// checkAccess is held by a running check. A periodic or forced check
+	// skips its round when another check runs; an on-demand one (URLTest)
+	// waits for it.
 	checkAccess                  sync.Mutex
 	selectedOutboundTCP          common.TypedValue[adapter.Outbound]
 	selectedOutboundUDP          common.TypedValue[adapter.Outbound]
@@ -424,7 +425,10 @@ func (g *URLTestGroup) periodicTargets() []adapter.Outbound {
 		return nil
 	case option.PeriodicProbePool:
 		if scope != nil {
-			return scope()
+			// An empty pool would never be probed again, so every member is.
+			if pool := scope(); len(pool) > 0 {
+				return pool
+			}
 		}
 	}
 	return g.outbounds
@@ -619,33 +623,54 @@ func (g *URLTestGroup) CheckOutbounds(ctx context.Context, force bool) {
 	_, _ = g.urlTest(ctx, force)
 }
 
+// URLTest runs a check on demand, as the Clash API requests it: every member
+// is probed at once, even one measured recently. A running check is waited
+// for first, for as long as ctx allows.
 func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
-	return g.urlTest(ctx, true)
+	for !g.checkAccess.TryLock() {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(checkWaitInterval):
+		}
+	}
+	return g.runCheck(ctx, g.outbounds, true, true)
 }
 
-// urlTest runs a check. A periodic check (force unset) probes the members
-// periodic_probe selects, reuses results measured within half an interval, and
-// skips its round while another check runs. A forced check probes every
-// member at once, waiting for a running check to finish first.
+// checkWaitInterval is how often URLTest retries a group whose check is
+// running.
+const checkWaitInterval = 20 * time.Millisecond
+
+// urlTest runs a check unless one is running, in which case it returns an
+// empty result. A periodic check (force unset) probes the members
+// periodic_probe selects and reuses results measured within half an interval.
+// A forced check probes every member, but a loadbalance still reuses a nested
+// group's delay and a result its members measured within half an interval.
 func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
+	if !g.checkAccess.TryLock() {
+		return make(map[string]uint16), nil
+	}
 	outbounds := g.outbounds
-	concurrency := 0
-	if force {
-		g.checkAccess.Lock()
-		concurrency = len(outbounds)
-	} else {
-		if !g.checkAccess.TryLock() {
-			return make(map[string]uint16), nil
-		}
+	if !force {
 		outbounds = g.periodicTargets()
 	}
+	return g.runCheck(ctx, outbounds, force, false)
+}
+
+// runCheck probes outbounds with checkAccess held, and releases it.
+func (g *URLTestGroup) runCheck(ctx context.Context, outbounds []adapter.Outbound, force bool, onDemand bool) (map[string]uint16, error) {
 	defer g.checkAccess.Unlock()
+	concurrency := 0
+	if onDemand {
+		concurrency = len(outbounds)
+	}
 	link, interval, _ := g.probeOptions()
 	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, outbounds, link, interval, force, urlTestHooks{
 		dataPathLatency: g.dataPathLatency,
 		memberProbe:     g.memberProbe,
 		afterProbe:      g.afterProbe,
 		concurrency:     concurrency,
+		bypassCache:     onDemand,
 	})
 	g.performUpdateCheck()
 	if g.updateCallback != nil {
@@ -667,6 +692,8 @@ type urlTestHooks struct {
 	afterProbe      func(memberTag string, delay uint16, ok bool)
 	// concurrency is how many members are probed at once, 10 when zero.
 	concurrency int
+	// bypassCache makes memberProbe probe a member measured recently.
+	bypassCache bool
 }
 
 type urlTestBatch struct {
@@ -721,7 +748,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval 
 			continue
 		}
 		if b.hooks.memberProbe != nil {
-			delay, measuredAt, action := b.hooks.memberProbe(detour, force)
+			delay, measuredAt, action := b.hooks.memberProbe(detour, b.hooks.bypassCache)
 			switch action {
 			case probeUseCache:
 				// Keep the time the reused result was measured, so that

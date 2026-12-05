@@ -204,7 +204,7 @@ Every field but `primary_outbounds`, `backup_outbounds` and the deprecated `weig
 
 `GET /group/{name}/delay` runs a health check on demand.
 It probes every member at once, whatever `periodic_probe` says, even a member measured moments ago, stores each result, and ranks the pool again before it answers.
-If a health check is already running it waits for that one to finish first.
+If a health check is already running it waits for that one to finish first, within the request's `timeout`.
 `GET /proxies/{name}/delay` probes one outbound, stores its result, and ranks again every group that contains it; a failed probe removes the stored result.
 Stored delays never expire with time; see [`periodic_probe`](/configuration/outbound/loadbalance/#periodic_probe).
 

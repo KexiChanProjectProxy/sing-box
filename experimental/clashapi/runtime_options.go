@@ -107,7 +107,12 @@ func patchRuntimeOutbound(w http.ResponseWriter, r *http.Request) {
 		render.JSON(w, r, newError(err.Error()))
 		return
 	}
-	apply()
+	err = apply()
+	if err != nil {
+		render.Status(r, http.StatusInternalServerError)
+		render.JSON(w, r, newError(err.Error()))
+		return
+	}
 	render.JSON(w, r, newRuntimeOutboundInfo(outbound))
 }
 
@@ -131,7 +136,7 @@ func patchRuntimeOutbounds(server *Server) http.HandlerFunc {
 		defer runtimeOptionsAccess.Unlock()
 		errors := make(map[string]string)
 		outbounds := make(map[string]adapter.OutboundWithRuntimeOptions, len(patches))
-		applies := make([]func(), 0, len(patches))
+		applies := make(map[string]func() error, len(patches))
 		names := make([]string, 0, len(patches))
 		for name := range patches {
 			names = append(names, name)
@@ -159,15 +164,24 @@ func patchRuntimeOutbounds(server *Server) http.HandlerFunc {
 				continue
 			}
 			outbounds[name] = configurable
-			applies = append(applies, apply)
+			applies[name] = apply
 		}
 		if len(errors) > 0 {
 			render.Status(r, http.StatusBadRequest)
 			render.JSON(w, r, runtimeBatchError{Message: "no outbound was updated", Errors: errors})
 			return
 		}
-		for _, apply := range applies {
-			apply()
+		// Validation passed, so applying fails only for an outbound that
+		// closed meanwhile; the others are still applied.
+		for _, name := range names {
+			if err := applies[name](); err != nil {
+				errors[name] = err.Error()
+			}
+		}
+		if len(errors) > 0 {
+			render.Status(r, http.StatusInternalServerError)
+			render.JSON(w, r, runtimeBatchError{Message: "some outbounds failed to apply", Errors: errors})
+			return
 		}
 		result := make(map[string]runtimeOutboundInfo, len(outbounds))
 		for name, outbound := range outbounds {

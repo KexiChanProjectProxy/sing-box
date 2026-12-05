@@ -369,6 +369,9 @@ Which members the group's own health checks probe every `interval`:
 
 A health check requested through the Clash API (`GET /group/{tag}/delay`) always probes every member, whatever this is set to. A delay is never discarded for its age: it stays until a probe replaces it, or a failed probe or dial removes it.
 
+With `pool`, members outside the pool, backups included, are measured only by a check requested through the Clash API, or once the pool is empty, when the next check probes every member.
+
+#### interrupt_exist_connections
 
 ==Optional==
 

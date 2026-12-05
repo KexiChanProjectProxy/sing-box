@@ -954,9 +954,10 @@ func (l *LoadBalance) probeInterval() time.Duration {
 }
 
 // memberProbe decides how a health check measures a member. A zero time
-// with probeUseCache means the delay is derived now, from a nested group. A
-// forced check probes every plain member, even one measured recently.
-func (l *LoadBalance) memberProbe(detour adapter.Outbound, force bool) (uint16, time.Time, probeAction) {
+// with probeUseCache means the delay is derived now, from a nested group.
+// bypassCache, set for a check requested through the Clash API, probes every
+// plain member, even one measured recently.
+func (l *LoadBalance) memberProbe(detour adapter.Outbound, bypassCache bool) (uint16, time.Time, probeAction) {
 	switch member := detour.(type) {
 	case *LoadBalance:
 		delay, ok := nestedMinDelay(member, l.history)
@@ -972,7 +973,7 @@ func (l *LoadBalance) memberProbe(detour adapter.Outbound, force bool) (uint16, 
 		return 0, time.Time{}, probeSkip
 	default:
 		history := l.history.LoadURLTestHistory(l.realTag(detour))
-		if !force && history != nil && history.Delay != 0 && urlTestHistoryFresh(history, l.probeInterval()) {
+		if !bypassCache && history != nil && history.Delay != 0 && urlTestHistoryFresh(history, l.probeInterval()) {
 			return history.Delay, history.Time, probeUseCache
 		}
 		return 0, time.Time{}, probeHTTP

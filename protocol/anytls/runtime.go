@@ -38,7 +38,7 @@ func (h *Outbound) RuntimeOptions() any {
 // preferred kept; sessions carrying connections are never closed. Setting both
 // to zero therefore closes every idle session, and sending them again closes
 // the session a later probe left behind.
-func (h *Outbound) PrepareRuntimeOptions(patch map[string]json.RawMessage) (func(), error) {
+func (h *Outbound) PrepareRuntimeOptions(patch map[string]json.RawMessage) (func() error, error) {
 	client := h.runningClient()
 	if client == nil {
 		return nil, E.New("outbound is not started")
@@ -54,11 +54,10 @@ func (h *Outbound) PrepareRuntimeOptions(patch map[string]json.RawMessage) (func
 	_, setMin := patch["min_idle_session"]
 	_, setEnsure := patch["ensure_idle_session"]
 	pool := poolOptionsFromSession(options)
-	return func() {
+	return func() error {
 		err := client.SetPoolOptions(pool)
 		if err != nil {
-			h.logger.WarnEvent("anytls.runtime_options.error", "apply session options", log.Err(err))
-			return
+			return err
 		}
 		if setMin || setEnsure {
 			closed := client.TrimIdleSessions(max(pool.MinIdleSession, pool.EnsureIdleSession))
@@ -66,6 +65,7 @@ func (h *Outbound) PrepareRuntimeOptions(patch map[string]json.RawMessage) (func
 				h.logger.DebugEvent("anytls.runtime_options.trim", "closed surplus idle sessions", log.Int64("closed", int64(closed)))
 			}
 		}
+		return nil
 	}, nil
 }
 

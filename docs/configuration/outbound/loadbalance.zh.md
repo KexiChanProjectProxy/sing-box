@@ -369,6 +369,9 @@ score = Σ 权重 × 指标
 
 除 `primary_outbounds`、`backup_outbounds` 和已弃用的 `weighted_delay` 外，所有字段都可以在运行时通过 Clash API 的[运行时选项](/configuration/experimental/clash-api/#runtime-options)修改。
 
+使用 `pool` 时，池外成员（包括备用成员）只在通过 Clash API 请求检查时，或池为空后（此时下一次检查探测所有成员）才会被测量。
+
+#### interrupt_exist_connections
 
 ==可选==
 

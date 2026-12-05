@@ -82,7 +82,7 @@ func TestLoadBalanceRuntimeOptionsReportWeightedDelayAsSorter(t *testing.T) {
 	// Patching any field keeps the translated sorter valid.
 	apply, err := lb.PrepareRuntimeOptions(patchOf(t, `{"tolerance": 20}`))
 	require.NoError(t, err)
-	apply()
+	require.NoError(t, apply())
 	require.Equal(t, uint16(20), lb.cfg().tolerance)
 	require.True(t, lb.memberSorter().usesLatencyWindow)
 }
@@ -106,7 +106,7 @@ func TestLoadBalanceRuntimeOptionsPatch(t *testing.T) {
 	require.NoError(t, err)
 	// Nothing changes before apply.
 	require.Equal(t, "", lb.cfg().strategy)
-	apply()
+	require.NoError(t, apply())
 	settings := lb.cfg()
 	require.Equal(t, "random", settings.strategy)
 	require.Equal(t, 1, settings.topNPrimary)
@@ -123,7 +123,7 @@ func TestLoadBalanceRuntimeOptionsPatch(t *testing.T) {
 	// null resets a field to its default.
 	apply, err = lb.PrepareRuntimeOptions(patchOf(t, `{"strategy": null, "latency_offset": null}`))
 	require.NoError(t, err)
-	apply()
+	require.NoError(t, apply())
 	require.Equal(t, "consistent_hash", lb.RuntimeOptions().(option.LoadBalanceOutboundOptions).Strategy)
 	require.Empty(t, lb.cfg().latencyOffset)
 }
@@ -202,12 +202,14 @@ func TestLoadBalancePeriodicProbePoolOnly(t *testing.T) {
 	targets := group.periodicTargets()
 	require.Len(t, targets, 1)
 	require.Equal(t, "a", targets[0].Tag())
+	lb.snapshot.Store(&CandidateSnapshot{})
+	require.Len(t, group.periodicTargets(), 3, "an empty pool probes every member")
 	group.periodicProbe = option.PeriodicProbeAll
 	require.Len(t, group.periodicTargets(), 3)
 }
 
-// A forced check probes a member even when its result is recent, which a
-// periodic check would reuse.
+// A check on demand probes a member even when its result is recent, which
+// other checks reuse.
 func TestLoadBalanceForcedCheckProbesFreshMembers(t *testing.T) {
 	t.Parallel()
 	lb := withSettings(&LoadBalance{history: urltest.NewHistoryStorage()}, loadBalanceSettings{interval: time.Hour})
@@ -219,8 +221,9 @@ func TestLoadBalanceForcedCheckProbesFreshMembers(t *testing.T) {
 	require.Equal(t, probeHTTP, action)
 }
 
-// A forced check waits for a running check instead of returning nothing.
-func TestURLTestGroupForcedCheckWaits(t *testing.T) {
+// A check requested on demand waits for a running check instead of returning
+// nothing, while periodic and forced checks skip their round.
+func TestURLTestGroupOnDemandCheckWaits(t *testing.T) {
 	t.Parallel()
 	recorder := &dialRecorder{}
 	group := &URLTestGroup{
@@ -233,7 +236,7 @@ func TestURLTestGroupForcedCheckWaits(t *testing.T) {
 	group.checkAccess.Lock()
 	done := make(chan struct{})
 	go func() {
-		_, _ = group.urlTest(context.Background(), true)
+		_, _ = group.URLTest(context.Background())
 		close(done)
 	}()
 	select {
@@ -242,7 +245,12 @@ func TestURLTestGroupForcedCheckWaits(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	_, _ = group.urlTest(context.Background(), false)
-	require.Equal(t, "", recorder.got(), "a periodic check skips a busy group")
+	_, _ = group.urlTest(context.Background(), true)
+	require.Equal(t, "", recorder.got(), "periodic and forced checks skip a busy group")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := group.URLTest(ctx)
+	require.ErrorIs(t, err, context.Canceled, "waiting ends with the request")
 	group.checkAccess.Unlock()
 	<-done
 	require.Equal(t, "a", recorder.got())

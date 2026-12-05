@@ -90,8 +90,9 @@ type OutboundWithRuntimeOptions interface {
 	// PrepareRuntimeOptions validates patch, a JSON object of the options to
 	// change, against the current options, and returns a function that
 	// applies it. Nothing changes until that function runs, so that a caller
-	// can validate several updates before applying any.
-	PrepareRuntimeOptions(patch map[string]json.RawMessage) (func(), error)
+	// can validate several updates before applying any. Applying fails only
+	// when the outbound can no longer take changes, such as once it closed.
+	PrepareRuntimeOptions(patch map[string]json.RawMessage) (func() error, error)
 }
 
 type OutboundWithMultiplex interface {

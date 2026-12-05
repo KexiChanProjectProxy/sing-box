@@ -2,6 +2,7 @@ package group
 
 import (
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -170,7 +171,7 @@ func (l *LoadBalance) RuntimeOptions() any {
 // PrepareRuntimeOptions validates patch against the current options and
 // returns a function applying it. See applySettings for when each option
 // takes effect.
-func (l *LoadBalance) PrepareRuntimeOptions(patch map[string]json.RawMessage) (func(), error) {
+func (l *LoadBalance) PrepareRuntimeOptions(patch map[string]json.RawMessage) (func() error, error) {
 	options, err := option.PatchOptions(l.cfg().options, patch, loadBalanceFixedOptions...)
 	if err != nil {
 		return nil, err
@@ -179,8 +180,9 @@ func (l *LoadBalance) PrepareRuntimeOptions(patch map[string]json.RawMessage) (f
 	if err != nil {
 		return nil, err
 	}
-	return func() {
+	return func() error {
 		l.applySettings(settings)
+		return nil
 	}, nil
 }
 
@@ -195,6 +197,7 @@ func (l *LoadBalance) PrepareRuntimeOptions(patch map[string]json.RawMessage) (f
 func (l *LoadBalance) applySettings(settings *loadBalanceSettings) {
 	l.settingsAccess.Lock()
 	defer l.settingsAccess.Unlock()
+	previous := l.cfg()
 	l.settings.Store(settings)
 	if settings.sorter.usesLatencyWindow {
 		l.latencyStatsMu.Lock()
@@ -206,7 +209,9 @@ func (l *LoadBalance) applySettings(settings *loadBalanceSettings) {
 	if l.group == nil {
 		return
 	}
-	l.enableTransportStats()
+	if !slices.Equal(previous.memberSorter().directions, settings.memberSorter().directions) {
+		l.enableTransportStats()
+	}
 	_ = l.group.SetProbeOptions(settings.url, settings.interval, settings.idleTimeout, settings.periodicProbe)
 	l.rebuildSnapshot()
 }

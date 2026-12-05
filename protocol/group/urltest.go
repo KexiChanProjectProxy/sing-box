@@ -7,7 +7,6 @@ import (
 	"net"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -312,18 +311,29 @@ func urlTestHistoryFresh(history *adapter.URLTestHistory, interval time.Duration
 }
 
 type URLTestGroup struct {
-	ctx                          context.Context
-	outbound                     adapter.OutboundManager
-	pause                        pause.Manager
-	pauseCallback                *list.Element[pause.Callback]
-	logger                       log.StructuredLogger
-	outbounds                    []adapter.Outbound
-	link                         string
-	interval                     time.Duration
-	tolerance                    uint16
-	idleTimeout                  time.Duration
-	history                      *urltest.HistoryStorage
-	checking                     atomic.Bool
+	ctx           context.Context
+	outbound      adapter.OutboundManager
+	pause         pause.Manager
+	pauseCallback *list.Element[pause.Callback]
+	logger        log.StructuredLogger
+	outbounds     []adapter.Outbound
+	// optionsAccess guards link, interval, idleTimeout, periodicProbe and
+	// probeScope, which a loadbalance group can change while it runs.
+	optionsAccess sync.RWMutex
+	link          string
+	interval      time.Duration
+	tolerance     uint16
+	idleTimeout   time.Duration
+	// periodicProbe is which members the periodic checks probe: "" or
+	// option.PeriodicProbeAll for every member, option.PeriodicProbePool for
+	// those probeScope returns, and option.PeriodicProbeOff for none, which
+	// also skips the check at start. A forced check always probes every member.
+	periodicProbe string
+	probeScope    func() []adapter.Outbound
+	history       *urltest.HistoryStorage
+	// checkAccess is held by a running check. A periodic check skips its
+	// round when another check runs, and a forced one waits for it.
+	checkAccess                  sync.Mutex
 	selectedOutboundTCP          common.TypedValue[adapter.Outbound]
 	selectedOutboundUDP          common.TypedValue[adapter.Outbound]
 	interruptGroup               *interrupt.Group
@@ -336,14 +346,15 @@ type URLTestGroup struct {
 	latencyOffset   map[string]int32
 	updateCallback  func()
 	dataPathLatency bool
-	memberProbe     func(detour adapter.Outbound) (uint16, time.Time, probeAction)
+	memberProbe     func(detour adapter.Outbound, force bool) (uint16, time.Time, probeAction)
 	afterProbe      func(memberTag string, delay uint16, ok bool)
 	access          sync.Mutex
 	updateAccess    sync.Mutex
 	ticker          *time.Ticker
-	close           chan struct{}
-	started         bool
-	lastActive      common.TypedValue[time.Time]
+	// loopStop stops the loopCheck goroutine of the current ticker.
+	loopStop   chan struct{}
+	started    bool
+	lastActive common.TypedValue[time.Time]
 }
 
 func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManager, logger log.StructuredLogger, outbounds []adapter.Outbound, link string, interval time.Duration, tolerance uint16, idleTimeout time.Duration, interruptExternalConnections bool) (*URLTestGroup, error) {
@@ -373,7 +384,6 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
 		tolerance:                    tolerance,
 		idleTimeout:                  idleTimeout,
 		history:                      history,
-		close:                        make(chan struct{}),
 		pause:                        service.FromContext[pause.Manager](ctx),
 		interruptGroup:               interrupt.NewGroup(),
 		interruptExternalConnections: interruptExternalConnections,
@@ -385,7 +395,75 @@ func (g *URLTestGroup) PostStart() {
 	defer g.access.Unlock()
 	g.started = true
 	g.lastActive.Store(time.Now())
+	if g.periodicOff() {
+		return
+	}
 	go g.CheckOutbounds(g.ctx, false)
+}
+
+// probeOptions returns the options a check runs with.
+func (g *URLTestGroup) probeOptions() (link string, interval time.Duration, idleTimeout time.Duration) {
+	g.optionsAccess.RLock()
+	defer g.optionsAccess.RUnlock()
+	return g.link, g.interval, g.idleTimeout
+}
+
+func (g *URLTestGroup) periodicOff() bool {
+	g.optionsAccess.RLock()
+	defer g.optionsAccess.RUnlock()
+	return g.periodicProbe == option.PeriodicProbeOff
+}
+
+// periodicTargets returns the members a periodic check probes.
+func (g *URLTestGroup) periodicTargets() []adapter.Outbound {
+	g.optionsAccess.RLock()
+	mode, scope := g.periodicProbe, g.probeScope
+	g.optionsAccess.RUnlock()
+	switch mode {
+	case option.PeriodicProbeOff:
+		return nil
+	case option.PeriodicProbePool:
+		if scope != nil {
+			return scope()
+		}
+	}
+	return g.outbounds
+}
+
+// SetProbeOptions changes the options of the periodic checks while the group
+// runs. A new interval restarts a running ticker at once, and turning periodic
+// checks off stops it; turning them on starts the ticker at the next
+// connection through the group, as after an idle period. A check already
+// running finishes with the options it started with.
+func (g *URLTestGroup) SetProbeOptions(link string, interval time.Duration, idleTimeout time.Duration, periodicProbe string) error {
+	if interval == 0 {
+		interval = C.DefaultURLTestInterval
+	}
+	if idleTimeout == 0 {
+		idleTimeout = C.DefaultURLTestIdleTimeout
+	}
+	if interval > idleTimeout {
+		return E.New("interval must be less or equal than idle_timeout")
+	}
+	g.access.Lock()
+	defer g.access.Unlock()
+	g.optionsAccess.Lock()
+	previousInterval := g.interval
+	g.link, g.interval, g.idleTimeout, g.periodicProbe = link, interval, idleTimeout, periodicProbe
+	g.optionsAccess.Unlock()
+	if g.ticker == nil {
+		return nil
+	}
+	if periodicProbe == option.PeriodicProbeOff {
+		g.stopLoop()
+		return nil
+	}
+	if interval != previousInterval {
+		g.ticker.Reset(interval)
+		g.pause.UnregisterCallback(g.pauseCallback)
+		g.pauseCallback = pause.RegisterTicker(g.pause, g.ticker, interval, nil)
+	}
+	return nil
 }
 
 func (g *URLTestGroup) Touch() {
@@ -398,23 +476,36 @@ func (g *URLTestGroup) Touch() {
 		g.lastActive.Store(time.Now())
 		return
 	}
-	ticker := time.NewTicker(g.interval)
+	if g.periodicOff() {
+		g.lastActive.Store(time.Now())
+		return
+	}
+	_, interval, _ := g.probeOptions()
+	ticker := time.NewTicker(interval)
+	stop := make(chan struct{})
 	g.ticker = ticker
-	g.pauseCallback = pause.RegisterTicker(g.pause, ticker, g.interval, nil)
-	go g.loopCheck(ticker, g.close)
+	g.loopStop = stop
+	g.pauseCallback = pause.RegisterTicker(g.pause, ticker, interval, nil)
+	go g.loopCheck(ticker, stop)
 }
 
-func (g *URLTestGroup) Close() error {
-	g.access.Lock()
-	defer g.access.Unlock()
+// stopLoop stops the ticker and its loopCheck goroutine. g.access must be held.
+func (g *URLTestGroup) stopLoop() {
 	if g.ticker == nil {
-		return nil
+		return
 	}
 	g.ticker.Stop()
 	g.ticker = nil
 	g.pause.UnregisterCallback(g.pauseCallback)
 	g.pauseCallback = nil
-	close(g.close)
+	close(g.loopStop)
+	g.loopStop = nil
+}
+
+func (g *URLTestGroup) Close() error {
+	g.access.Lock()
+	defer g.access.Unlock()
+	g.stopLoop()
 	return nil
 }
 
@@ -502,7 +593,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
 }
 
 func (g *URLTestGroup) loopCheck(ticker *time.Ticker, closeChan <-chan struct{}) {
-	if time.Since(g.lastActive.Load()) > g.interval {
+	if _, interval, _ := g.probeOptions(); time.Since(g.lastActive.Load()) > interval {
 		g.lastActive.Store(time.Now())
 		g.CheckOutbounds(g.ctx, false)
 	}
@@ -512,13 +603,10 @@ func (g *URLTestGroup) loopCheck(ticker *time.Ticker, closeChan <-chan struct{})
 			return
 		case <-ticker.C:
 		}
-		if time.Since(g.lastActive.Load()) > g.idleTimeout {
+		if _, _, idleTimeout := g.probeOptions(); time.Since(g.lastActive.Load()) > idleTimeout {
 			g.access.Lock()
 			if g.ticker == ticker {
-				g.ticker.Stop()
-				g.ticker = nil
-				g.pause.UnregisterCallback(g.pauseCallback)
-				g.pauseCallback = nil
+				g.stopLoop()
 			}
 			g.access.Unlock()
 			return
@@ -535,15 +623,29 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
 	return g.urlTest(ctx, true)
 }
 
+// urlTest runs a check. A periodic check (force unset) probes the members
+// periodic_probe selects, reuses results measured within half an interval, and
+// skips its round while another check runs. A forced check probes every
+// member at once, waiting for a running check to finish first.
 func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
-	if g.checking.Swap(true) {
-		return make(map[string]uint16), nil
+	outbounds := g.outbounds
+	concurrency := 0
+	if force {
+		g.checkAccess.Lock()
+		concurrency = len(outbounds)
+	} else {
+		if !g.checkAccess.TryLock() {
+			return make(map[string]uint16), nil
+		}
+		outbounds = g.periodicTargets()
 	}
-	defer g.checking.Store(false)
-	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force, urlTestHooks{
+	defer g.checkAccess.Unlock()
+	link, interval, _ := g.probeOptions()
+	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, outbounds, link, interval, force, urlTestHooks{
 		dataPathLatency: g.dataPathLatency,
 		memberProbe:     g.memberProbe,
 		afterProbe:      g.afterProbe,
+		concurrency:     concurrency,
 	})
 	g.performUpdateCheck()
 	if g.updateCallback != nil {
@@ -561,8 +663,10 @@ type urlTestResult struct {
 // to probe, reuse a cached delay or skip it, and observe each probe outcome.
 type urlTestHooks struct {
 	dataPathLatency bool
-	memberProbe     func(detour adapter.Outbound) (uint16, time.Time, probeAction)
+	memberProbe     func(detour adapter.Outbound, force bool) (uint16, time.Time, probeAction)
 	afterProbe      func(memberTag string, delay uint16, ok bool)
+	// concurrency is how many members are probed at once, 10 when zero.
+	concurrency int
 }
 
 type urlTestBatch struct {
@@ -583,7 +687,11 @@ func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManag
 }
 
 func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.StructuredLogger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool, hooks urlTestHooks) map[string]uint16 {
-	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](10))
+	concurrency := hooks.concurrency
+	if concurrency < 10 {
+		concurrency = 10
+	}
+	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](concurrency))
 	testBatch := &urlTestBatch{
 		ctx:      ctx,
 		outbound: outboundManager,
@@ -613,7 +721,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval 
 			continue
 		}
 		if b.hooks.memberProbe != nil {
-			delay, measuredAt, action := b.hooks.memberProbe(detour)
+			delay, measuredAt, action := b.hooks.memberProbe(detour, force)
 			switch action {
 			case probeUseCache:
 				// Keep the time the reused result was measured, so that

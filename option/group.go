@@ -121,7 +121,17 @@ type LoadBalanceOutboundOptions struct {
 	OverrideIP                *OverrideIPOptions               `json:"override_ip,omitempty"`
 	LatencyMode               string                           `json:"latency_mode,omitempty"`
 	LatencyOffset             map[string]int32                 `json:"latency_offset,omitempty"`
+	PeriodicProbe             string                           `json:"periodic_probe,omitempty"`
 }
+
+// Values of LoadBalanceOutboundOptions.PeriodicProbe: which members the
+// group's own health checks probe every interval. A health check requested
+// through the Clash API always probes every member.
+const (
+	PeriodicProbeAll  = "all"
+	PeriodicProbePool = "pool"
+	PeriodicProbeOff  = "off"
+)
 
 type LoadBalanceTopNOptions struct {
 	Primary int `json:"primary,omitempty"`
@@ -144,6 +154,11 @@ func (o LoadBalanceOutboundOptions) Check() error {
 	}
 	if err := CheckLatencyMode(o.LatencyMode); err != nil {
 		return err
+	}
+	switch o.PeriodicProbe {
+	case "", PeriodicProbeAll, PeriodicProbePool, PeriodicProbeOff:
+	default:
+		return E.New("unsupported periodic_probe: ", o.PeriodicProbe)
 	}
 	if o.Strategy != "" && o.Strategy != "consistent_hash" && o.Strategy != "random" {
 		return E.New("unsupported strategy: ", o.Strategy)

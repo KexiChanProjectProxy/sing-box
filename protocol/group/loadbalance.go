@@ -40,52 +40,38 @@ var (
 
 type LoadBalance struct {
 	outbound.Adapter
-	ctx                          context.Context
-	outbound                     adapter.OutboundManager
-	logger                       log.StructuredLogger
-	tags                         []string
-	primaryTags                  []string
-	backupTags                   []string
-	primaryOutbounds             map[string]adapter.Outbound
-	backupOutbounds              map[string]adapter.Outbound
-	url                          string
-	interval                     time.Duration
-	timeout                      time.Duration
-	idleTimeout                  time.Duration
-	tolerance                    uint16
-	topNPrimary                  int
-	strategy                     string
-	hash                         *option.LoadBalanceHashOptions
-	emptyPoolAction              string
-	interruptGroup               *interrupt.Group
-	interruptExternalConnections bool
-	preferDomain                 bool
-	overrideIP                   *option.OverrideIPOptions
-	history                      *urltest.HistoryStorage
-	group                        *URLTestGroup
-	snapshot                     atomic.Pointer[CandidateSnapshot]
+	ctx              context.Context
+	outbound         adapter.OutboundManager
+	logger           log.StructuredLogger
+	tags             []string
+	primaryTags      []string
+	backupTags       []string
+	primaryOutbounds map[string]adapter.Outbound
+	backupOutbounds  map[string]adapter.Outbound
+	// settings holds every option but the members; see cfg.
+	settings atomic.Pointer[loadBalanceSettings]
+	// settingsAccess serialises runtime updates of settings.
+	settingsAccess sync.Mutex
+	interruptGroup *interrupt.Group
+	history        *urltest.HistoryStorage
+	group          *URLTestGroup
+	snapshot       atomic.Pointer[CandidateSnapshot]
 	// hashRing keeps the consistent hash ring between connections.
 	hashRing hashRingCache
 	// rebuildMu serialises snapshot rebuilds, which read the current snapshot
 	// and store a successor derived from it.
 	rebuildMu      sync.Mutex
-	sorter         *sorter
 	latencyStats   map[string]*transportstats.Recorder
 	latencyStatsMu sync.Mutex
 	// latencyRecorderFactory overrides how history recorders are built, so that
 	// tests can drive the window with their own clock. nil uses the wall clock.
 	latencyRecorderFactory func() *transportstats.Recorder
-	// statsEnabled is set once in Start and read without locking afterwards.
-	statsEnabled bool
-	// sessionLatency ranks members on their live session latency, falling
-	// back to URL test results, and ranks again for every connection.
-	sessionLatency bool
-	// latencyOffset is the configured latency_offset, keyed by member tag.
-	latencyOffset map[string]int32
+	// statsEnabled is set once the sorter reads transport statistics.
+	statsEnabled atomic.Bool
 }
 
 func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.StructuredLogger, tag string, options option.LoadBalanceOutboundOptions) (adapter.Outbound, error) {
-	err := options.Check()
+	settings, err := newLoadBalanceSettings(options)
 	if err != nil {
 		return nil, err
 	}
@@ -95,46 +81,19 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Struc
 	}
 	allTags := append(options.PrimaryOutbounds, options.BackupOutbounds...)
 	lb := &LoadBalance{
-		Adapter:                      outbound.NewAdapter(C.TypeLoadBalance, tag, []string{N.NetworkTCP, N.NetworkUDP}, allTags),
-		ctx:                          ctx,
-		outbound:                     service.FromContext[adapter.OutboundManager](ctx),
-		logger:                       logger,
-		tags:                         allTags,
-		primaryTags:                  options.PrimaryOutbounds,
-		backupTags:                   options.BackupOutbounds,
-		primaryOutbounds:             make(map[string]adapter.Outbound),
-		backupOutbounds:              make(map[string]adapter.Outbound),
-		url:                          options.URL,
-		interval:                     time.Duration(options.Interval),
-		timeout:                      time.Duration(options.Timeout),
-		idleTimeout:                  time.Duration(options.IdleTimeout),
-		strategy:                     options.Strategy,
-		hash:                         options.Hash,
-		emptyPoolAction:              options.EmptyPoolAction,
-		interruptGroup:               interrupt.NewGroup(),
-		interruptExternalConnections: options.InterruptExistConnections,
-		preferDomain:                 options.PreferDomain,
-		overrideIP:                   options.OverrideIP,
-		sessionLatency:               options.LatencyMode == option.LatencyModeSession,
-		latencyOffset:                options.LatencyOffset,
+		Adapter:          outbound.NewAdapter(C.TypeLoadBalance, tag, []string{N.NetworkTCP, N.NetworkUDP}, allTags),
+		ctx:              ctx,
+		outbound:         service.FromContext[adapter.OutboundManager](ctx),
+		logger:           logger,
+		tags:             allTags,
+		primaryTags:      options.PrimaryOutbounds,
+		backupTags:       options.BackupOutbounds,
+		primaryOutbounds: make(map[string]adapter.Outbound),
+		backupOutbounds:  make(map[string]adapter.Outbound),
+		interruptGroup:   interrupt.NewGroup(),
 	}
-	if lb.timeout == 0 {
-		lb.timeout = C.TCPTimeout
-	}
-	tolerance := options.Tolerance
-	if tolerance == 0 {
-		tolerance = defaultLoadBalanceTolerance
-	}
-	lb.tolerance = tolerance
-	if options.TopN != nil {
-		lb.topNPrimary = options.TopN.Primary
-	}
-	memberSorter, err := newSorter(options.SorterWeights())
-	if err != nil {
-		return nil, err
-	}
-	lb.sorter = memberSorter
-	if memberSorter.usesLatencyWindow {
+	lb.settings.Store(settings)
+	if settings.sorter.usesLatencyWindow {
 		lb.latencyStats = make(map[string]*transportstats.Recorder)
 	}
 	if options.WeightedDelay != nil {
@@ -155,10 +114,7 @@ func (l *LoadBalance) warnCoarseProbeInterval(logger log.StructuredLogger, tag s
 	if window == 0 {
 		return
 	}
-	interval := l.interval
-	if interval == 0 {
-		interval = C.DefaultURLTestInterval
-	}
+	interval := l.probeInterval()
 	if interval*2 <= window {
 		return
 	}
@@ -198,10 +154,13 @@ func (l *LoadBalance) start() error {
 		l.backupOutbounds[tag] = detour
 		outbounds = append(outbounds, detour)
 	}
-	group, err := NewURLTestGroup(l.ctx, l.outbound, l.logger, outbounds, l.url, l.interval, 0, l.idleTimeout, false)
+	settings := l.cfg()
+	group, err := NewURLTestGroup(l.ctx, l.outbound, l.logger, outbounds, settings.url, settings.interval, 0, settings.idleTimeout, false)
 	if err != nil {
 		return err
 	}
+	group.periodicProbe = settings.periodicProbe
+	group.probeScope = l.poolOutbounds
 	group.updateCallback = l.rebuildSnapshot
 	group.dataPathLatency = true
 	group.memberProbe = l.memberProbe
@@ -235,7 +194,7 @@ func (l *LoadBalance) enableTransportStats() {
 	if len(directions) == 0 {
 		return
 	}
-	l.statsEnabled = true
+	l.statsEnabled.Store(true)
 	seen := make(map[string]int)
 	var enabled int
 	for _, outbounds := range []map[string]adapter.Outbound{l.primaryOutbounds, l.backupOutbounds} {
@@ -382,11 +341,11 @@ func (l *LoadBalance) AttachConnection(closer io.Closer) func() {
 }
 
 func (l *LoadBalance) PreferDomain() bool {
-	return l.preferDomain
+	return l.cfg().preferDomain
 }
 
 func (l *LoadBalance) OverrideIP() *option.OverrideIPOptions {
-	return l.overrideIP
+	return l.cfg().overrideIP
 }
 
 func (l *LoadBalance) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
@@ -438,10 +397,11 @@ func (l *LoadBalance) ListenPacket(ctx context.Context, destination M.Socksaddr)
 }
 
 func (l *LoadBalance) memberDialContext(ctx context.Context) context.Context {
-	if l.preferDomain || adapter.PreferDomainFromContext(ctx) {
+	settings := l.cfg()
+	if settings.preferDomain || adapter.PreferDomainFromContext(ctx) {
 		ctx = adapter.ContextWithPreferDomain(ctx, true)
 	}
-	return withOverrideIPContext(ctx, l.overrideIP)
+	return withOverrideIPContext(ctx, settings.overrideIP)
 }
 
 // walk dials the strategy's first choice, then every remaining configured
@@ -476,18 +436,19 @@ func (l *LoadBalance) walk(ctx context.Context, selected Candidate, found bool, 
 // first, then untried primaries by last raw delay, then untried backups by last
 // raw delay. Members that do not support network are skipped.
 func (l *LoadBalance) failoverAttempts(selected *Candidate, network string) []Candidate {
+	offsets := l.cfg().latencyOffset
 	tried := make(map[string]struct{}, len(l.tags))
 	attempts := make([]Candidate, 0, len(l.primaryTags)+len(l.backupTags))
 	if selected != nil && selected.Outbound != nil && common.Contains(selected.Outbound.Network(), network) {
 		attempts = append(attempts, *selected)
 		tried[selected.Tag] = struct{}{}
 	}
-	attempts = append(attempts, l.poolByLastDelay(l.primaryTags, l.primaryOutbounds, true, network, tried)...)
-	attempts = append(attempts, l.poolByLastDelay(l.backupTags, l.backupOutbounds, false, network, tried)...)
+	attempts = append(attempts, l.poolByLastDelay(l.primaryTags, l.primaryOutbounds, true, network, tried, offsets)...)
+	attempts = append(attempts, l.poolByLastDelay(l.backupTags, l.backupOutbounds, false, network, tried, offsets)...)
 	return attempts
 }
 
-func (l *LoadBalance) poolByLastDelay(tags []string, outbounds map[string]adapter.Outbound, isPrimary bool, network string, tried map[string]struct{}) []Candidate {
+func (l *LoadBalance) poolByLastDelay(tags []string, outbounds map[string]adapter.Outbound, isPrimary bool, network string, tried map[string]struct{}, offsets map[string]int32) []Candidate {
 	var measured, unmeasured []Candidate
 	for _, tag := range tags {
 		if _, done := tried[tag]; done {
@@ -498,7 +459,7 @@ func (l *LoadBalance) poolByLastDelay(tags []string, outbounds map[string]adapte
 			continue
 		}
 		tried[tag] = struct{}{}
-		candidate := Candidate{Tag: tag, Outbound: detour, IsPrimary: isPrimary, Offset: l.latencyOffset[tag]}
+		candidate := Candidate{Tag: tag, Outbound: detour, IsPrimary: isPrimary, Offset: offsets[tag]}
 		if delay, ok := l.liveMemberDelay(tag, detour); ok && delay != 0 {
 			candidate.Latency = delay
 			measured = append(measured, candidate)
@@ -567,14 +528,15 @@ func (l *LoadBalance) selectCandidate(metadata adapter.InboundContext) (Candidat
 // error) when the snapshot is empty and empty_pool_action is error; strategy
 // errors such as an empty hash key are returned as errors.
 func (l *LoadBalance) pickCandidate(metadata adapter.InboundContext) (Candidate, bool, error) {
+	settings := l.cfg()
 	snapshot := l.snapshot.Load()
-	if l.sessionLatency {
+	if settings.sessionLatency {
 		if live := l.liveSnapshot(snapshot); live != nil {
 			snapshot = live
 		}
 	}
 	if snapshot == nil || len(snapshot.Candidates) == 0 {
-		if l.emptyPoolAction == "random" {
+		if settings.emptyPoolAction == "random" {
 			candidate, err := l.selectEmptyPoolFallback()
 			if err != nil {
 				return Candidate{}, false, nil
@@ -583,23 +545,24 @@ func (l *LoadBalance) pickCandidate(metadata adapter.InboundContext) (Candidate,
 		}
 		return Candidate{}, false, nil
 	}
-	if l.strategy == "random" {
+	if settings.strategy == "random" {
 		candidate, err := SelectRandomFromSnapshot(snapshot)
 		if err != nil {
 			return Candidate{}, false, E.Cause(err, "loadbalance")
 		}
 		return candidate, true, nil
 	}
-	key := l.computeHashKey(metadata)
+	hash := settings.hash
+	key := computeHashKey(hash, metadata)
 	onEmptyKey := "random"
 	virtualNodes := 0
 	keySalt := ""
-	if l.hash != nil {
-		if l.hash.OnEmptyKey != "" {
-			onEmptyKey = l.hash.OnEmptyKey
+	if hash != nil {
+		if hash.OnEmptyKey != "" {
+			onEmptyKey = hash.OnEmptyKey
 		}
-		virtualNodes = l.hash.VirtualNodes
-		keySalt = l.hash.KeySalt
+		virtualNodes = hash.VirtualNodes
+		keySalt = hash.KeySalt
 	}
 	candidate, err := selectFromSnapshot(&l.hashRing, snapshot, key, onEmptyKey, virtualNodes, keySalt)
 	if err != nil {
@@ -609,11 +572,15 @@ func (l *LoadBalance) pickCandidate(metadata adapter.InboundContext) (Candidate,
 }
 
 func (l *LoadBalance) computeHashKey(metadata adapter.InboundContext) string {
-	if l.hash == nil || len(l.hash.KeyParts) == 0 {
+	return computeHashKey(l.cfg().hash, metadata)
+}
+
+func computeHashKey(hash *option.LoadBalanceHashOptions, metadata adapter.InboundContext) string {
+	if hash == nil || len(hash.KeyParts) == 0 {
 		return ""
 	}
-	parts := make([]string, 0, len(l.hash.KeyParts))
-	for _, part := range l.hash.KeyParts {
+	parts := make([]string, 0, len(hash.KeyParts))
+	for _, part := range hash.KeyParts {
 		derived := route.DeriveHashKeyPart(metadata, part)
 		if derived != "" {
 			parts = append(parts, derived)
@@ -657,7 +624,7 @@ func (l *LoadBalance) rebuildSnapshot() {
 		Generation: generation,
 	})
 	if snap != nil {
-		l.interruptGroup.Interrupt(l.interruptExternalConnections)
+		l.interruptGroup.Interrupt(l.cfg().interruptExternalConnections)
 	}
 }
 
@@ -666,11 +633,12 @@ func (l *LoadBalance) rebuildSnapshot() {
 // healthy. quiet leaves out the per-member score events, for rankings made
 // per connection.
 func (l *LoadBalance) computeCandidates(previous []Candidate, quiet bool) []Candidate {
-	primaryCandidates := l.healthyCandidates(l.primaryTags, l.primaryOutbounds, true, quiet)
+	settings := l.cfg()
+	primaryCandidates := l.healthyCandidates(settings, l.primaryTags, l.primaryOutbounds, true, quiet)
 	if len(primaryCandidates) > 0 {
-		return selectTopNWithTolerance(primaryCandidates, l.topNPrimary, l.tolerance, previous)
+		return selectTopNWithTolerance(primaryCandidates, settings.topNPrimary, settings.tolerance, previous)
 	}
-	return l.healthyCandidates(l.backupTags, l.backupOutbounds, false, quiet)
+	return l.healthyCandidates(settings, l.backupTags, l.backupOutbounds, false, quiet)
 }
 
 // liveSnapshot ranks the members again for one connection in session latency
@@ -722,7 +690,7 @@ func (l *LoadBalance) seedInitialSnapshot() {
 	})
 }
 
-func (l *LoadBalance) healthyCandidates(tags []string, outbounds map[string]adapter.Outbound, isPrimary bool, quiet bool) []Candidate {
+func (l *LoadBalance) healthyCandidates(settings *loadBalanceSettings, tags []string, outbounds map[string]adapter.Outbound, isPrimary bool, quiet bool) []Candidate {
 	candidates := make([]Candidate, 0, len(tags))
 	for _, tag := range tags {
 		detour := outbounds[tag]
@@ -730,7 +698,7 @@ func (l *LoadBalance) healthyCandidates(tags []string, outbounds map[string]adap
 			continue
 		}
 		delay, ok := l.liveMemberDelay(tag, detour)
-		if !ok || delay == 0 || (l.timeout > 0 && time.Duration(delay)*time.Millisecond >= l.timeout) {
+		if !ok || delay == 0 || (settings.timeout > 0 && time.Duration(delay)*time.Millisecond >= settings.timeout) {
 			l.resetWindow(tag)
 			continue
 		}
@@ -738,11 +706,11 @@ func (l *LoadBalance) healthyCandidates(tags []string, outbounds map[string]adap
 			Tag:       tag,
 			Outbound:  detour,
 			Latency:   delay,
-			Offset:    l.latencyOffset[tag],
+			Offset:    settings.latencyOffset[tag],
 			IsPrimary: isPrimary,
 		})
 	}
-	l.scoreCandidates(candidates, quiet)
+	l.scoreCandidates(settings, candidates, quiet)
 	sortCandidatesByScore(candidates)
 	return candidates
 }
@@ -752,20 +720,24 @@ const defaultLoadBalanceTolerance uint16 = 10
 // memberSorter returns the group's sorter, falling back to the latency only
 // ranking so that a zero valued LoadBalance behaves like an unconfigured one.
 func (l *LoadBalance) memberSorter() *sorter {
-	if l.sorter == nil {
+	return l.cfg().memberSorter()
+}
+
+func (s *loadBalanceSettings) memberSorter() *sorter {
+	if s.sorter == nil {
 		return latencyOnlySorter
 	}
-	return l.sorter
+	return s.sorter
 }
 
 // scoreCandidates fills in Score on every candidate from the configured sorter.
-func (l *LoadBalance) scoreCandidates(candidates []Candidate, quiet bool) {
-	breakdowns := l.memberSorter().score(candidates, func(candidate Candidate) metricSource {
+func (l *LoadBalance) scoreCandidates(settings *loadBalanceSettings, candidates []Candidate, quiet bool) {
+	breakdowns := settings.memberSorter().score(candidates, func(candidate Candidate) metricSource {
 		source := metricSource{
 			latency:       candidate.Latency,
 			latencyWindow: l.latencyRecorderIfExists(candidate.Tag),
 		}
-		if l.statsEnabled {
+		if l.statsEnabled.Load() {
 			if member := l.resolveStatsMember(candidate.Outbound); member != nil {
 				source.client = member.TransportStats(adapter.TransportStatsClient)
 				source.server = member.TransportStats(adapter.TransportStatsServer)
@@ -775,15 +747,15 @@ func (l *LoadBalance) scoreCandidates(candidates []Candidate, quiet bool) {
 	})
 	applyLatencyOffsets(candidates, breakdowns)
 	if !quiet {
-		l.logScores(breakdowns)
+		l.logScores(settings, breakdowns)
 	}
 }
 
 // logScores explains each member's score, which is how a weight is tuned. The
 // default sorter scores the raw delay, so it has nothing to explain unless a
 // latency_offset shifts it.
-func (l *LoadBalance) logScores(breakdowns []breakdown) {
-	if l.logger == nil || (l.memberSorter().isDefault && len(l.latencyOffset) == 0) || len(breakdowns) == 0 {
+func (l *LoadBalance) logScores(settings *loadBalanceSettings, breakdowns []breakdown) {
+	if l.logger == nil || (settings.memberSorter().isDefault && len(settings.latencyOffset) == 0) || len(breakdowns) == 0 {
 		return
 	}
 	for _, member := range breakdowns {
@@ -923,7 +895,7 @@ func (l *LoadBalance) emptyPoolError() error {
 }
 
 func (l *LoadBalance) selectEmptyPoolFallback() (Candidate, error) {
-	if l.emptyPoolAction == "random" {
+	if l.cfg().emptyPoolAction == "random" {
 		var candidates []Candidate
 		for _, tag := range l.primaryTags {
 			if detour, ok := l.primaryOutbounds[tag]; ok {
@@ -975,15 +947,16 @@ func loadBalanceMetadata(ctx context.Context) adapter.InboundContext {
 }
 
 func (l *LoadBalance) probeInterval() time.Duration {
-	if l.interval > 0 {
-		return l.interval
+	if interval := l.cfg().interval; interval > 0 {
+		return interval
 	}
 	return C.DefaultURLTestInterval
 }
 
 // memberProbe decides how a health check measures a member. A zero time
-// with probeUseCache means the delay is derived now, from a nested group.
-func (l *LoadBalance) memberProbe(detour adapter.Outbound) (uint16, time.Time, probeAction) {
+// with probeUseCache means the delay is derived now, from a nested group. A
+// forced check probes every plain member, even one measured recently.
+func (l *LoadBalance) memberProbe(detour adapter.Outbound, force bool) (uint16, time.Time, probeAction) {
 	switch member := detour.(type) {
 	case *LoadBalance:
 		delay, ok := nestedMinDelay(member, l.history)
@@ -999,7 +972,7 @@ func (l *LoadBalance) memberProbe(detour adapter.Outbound) (uint16, time.Time, p
 		return 0, time.Time{}, probeSkip
 	default:
 		history := l.history.LoadURLTestHistory(l.realTag(detour))
-		if history != nil && history.Delay != 0 && urlTestHistoryFresh(history, l.probeInterval()) {
+		if !force && history != nil && history.Delay != 0 && urlTestHistoryFresh(history, l.probeInterval()) {
 			return history.Delay, history.Time, probeUseCache
 		}
 		return 0, time.Time{}, probeHTTP
@@ -1072,7 +1045,7 @@ func (l *LoadBalance) liveMemberDelay(tag string, detour adapter.Outbound) (uint
 		}
 		return history.Delay, true
 	default:
-		if l.sessionLatency {
+		if l.cfg().sessionLatency {
 			if delay, ok := liveSessionDelay(realOutbound(l.outbound, detour)); ok {
 				return delay, true
 			}

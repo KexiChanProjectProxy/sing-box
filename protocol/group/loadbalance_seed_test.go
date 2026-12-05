@@ -28,15 +28,16 @@ func (s *seedStub) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, e
 
 func TestSeedInitialSnapshotAllowsSelectBeforeHealth(t *testing.T) {
 	t.Parallel()
-	lb := &LoadBalance{
+	lb := withSettings(&LoadBalance{
 		primaryTags: []string{"a", "b"},
 		primaryOutbounds: map[string]adapter.Outbound{
 			"a": &seedStub{tag: "a"},
 			"b": &seedStub{tag: "b"},
 		},
+	}, loadBalanceSettings{
 		emptyPoolAction: "error",
 		strategy:        "random",
-	}
+	})
 	lb.seedInitialSnapshot()
 	got, err := lb.selectCandidate(adapter.InboundContext{})
 	if err != nil {
@@ -49,11 +50,12 @@ func TestSeedInitialSnapshotAllowsSelectBeforeHealth(t *testing.T) {
 
 func TestEmptySnapshotStillHonorsErrorAction(t *testing.T) {
 	t.Parallel()
-	lb := &LoadBalance{
+	lb := withSettings(&LoadBalance{
 		primaryTags:      []string{"a"},
 		primaryOutbounds: map[string]adapter.Outbound{"a": &seedStub{tag: "a"}},
-		emptyPoolAction:  "error",
-	}
+	}, loadBalanceSettings{
+		emptyPoolAction: "error",
+	})
 	lb.snapshot.Store(&CandidateSnapshot{})
 	_, err := lb.selectCandidate(adapter.InboundContext{})
 	if err == nil || !strings.Contains(err.Error(), "empty candidate pool") {

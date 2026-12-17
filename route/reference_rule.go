@@ -129,6 +129,8 @@ func collectRuleReferences(rules []option.Rule, mode string, outbounds *[]string
 			final = true
 		case C.RuleActionTypeResolve:
 			*transports = append(*transports, action.ResolveOptions.Server)
+		case C.RuleActionTypeFakeIPSniff:
+			*transports = append(*transports, action.FakeIPSniffOptions.Server)
 		}
 		if final && match == staticMatchAlways {
 			return true

@@ -44,6 +44,7 @@ type Router struct {
 	ruleSetUpdater    *R.RuleSetUpdater
 	processSearcher   process.Searcher
 	processCache      *freelru.Cache[processCacheKey, processCacheEntry]
+	fakeIPSniffer     *fakeIPSniffer
 	neighborResolver  adapter.NeighborResolver
 	pauseManager      pause.Manager
 	trackers          []adapter.ConnectionTracker
@@ -52,6 +53,7 @@ type Router struct {
 
 func NewRouter(ctx context.Context, logFactory log.Factory, options option.RouteOptions, dnsOptions option.DNSOptions) *Router {
 	return &Router{
+		fakeIPSniffer:     newFakeIPSniffer(),
 		ctx:               ctx,
 		logger:            logFactory.NewLogger("router"),
 		inbound:           service.FromContext[adapter.InboundManager](ctx),
@@ -105,6 +107,10 @@ func (r *Router) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	case adapter.StartStateInitialize:
 		for _, ruleSet := range r.ruleSets {
 			scope.Add(ruleSet.Close)
+		}
+		err := r.validateFakeIPSniffServers()
+		if err != nil {
+			return err
 		}
 		if r.needFindNeighbor {
 			if r.platformInterface != nil && r.platformInterface.UsePlatformNeighborResolver() {
@@ -266,6 +272,7 @@ func (r *Router) NeighborResolver() adapter.NeighborResolver {
 func (r *Router) ResetNetwork() {
 	r.httpClientManager.ResetNetwork()
 	r.dns.ResetNetwork()
+	r.fakeIPSniffer.Purge()
 	if r.processCache != nil {
 		r.processCache.Purge()
 	}

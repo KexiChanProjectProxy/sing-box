@@ -354,3 +354,59 @@ DNS 解析策略，可用值有：`prefer_ipv4`、`prefer_ipv6`、`ipv4_only`、
 如果值是 IP 地址而不是前缀，则会自动附加 `/32` 或 `/128`。
 
 将覆盖 `dns.client_subnet`.
+
+### fakeip-sniff
+
+!!! question "自 sing-box 1.14.4.7 起"
+
+```json
+{
+  "action": "fakeip-sniff",
+  "server": "",
+  "timeout": ""
+}
+```
+
+`fakeip-sniff` 还原外部 fakeip DNS 服务器分配的假 IP 背后的域名。
+
+它向 `server` 发送目标地址的 `PTR` 查询（`in-addr.arpa` 或 `ip6.arpa`）。
+如果响应中有 `PTR` 记录，连接就按该域名路由，与本地 [fakeip](/zh/configuration/dns/server/fakeip/) 服务器应答时相同：
+目标变为该域名，端口不变，后续 `domain` 规则匹配该域名，UDP 回包的源地址仍为原来的假 IP。
+与本地 fakeip 一样，TUN 入站预匹配连接（包括 ICMP）时也会执行查询，因此后续的 `bypass` 和路由规则在预匹配中依然有效；
+需要留在 IP 层转发的目标，与本地 fakeip 一样需要后续的 [resolve](#resolve) 动作。
+
+该动作仅在目标为 IP 地址时执行。用规则选出假 IP 段，例如：
+
+```json
+{
+  "ip_cidr": ["198.18.0.0/15"],
+  "action": "fakeip-sniff",
+  "server": "external-fakeip"
+}
+```
+
+该地址段不能与本地 fakeip 服务器的地址段重叠：本地 fakeip 地址在任何规则执行前就从本地存储还原，
+该段内本地存储不认识的地址会导致连接被关闭。
+
+查询成功后，后续的 [sniff](#sniff) 动作不再执行，因此探测到的 TLS SNI 或 HTTP Host 不会替换该域名。
+如果还需要匹配 `protocol`，请把 `sniff` 放在 `fakeip-sniff` 之前；域名仍以 `PTR` 记录为准。
+
+任何失败（超时、`NXDOMAIN`、没有 `PTR` 记录、服务器不可达）都会记录一条警告并保持目标不变，后续规则按 IP 地址匹配。
+
+该动作使用自己的缓存而不是 DNS 缓存，因此 `min_ttl`、`disable_expire`、`optimistic` 与 `cache_file.store_dns` 等 `dns` 缓存设置对它不生效：
+域名按其 `PTR` 记录的 TTL 缓存（TTL 为 0 时不缓存），失败结果缓存 1 秒，与服务器给出的否定 TTL 无关。
+到同一地址的并发连接共用一次查询。网络变化时缓存被清空。
+
+在默认的端点无关 UDP NAT 下，一个 UDP 套接字发往多个假 IP 时，只按第一个目标还原；
+发往其他假 IP 的数据包保持 IP 目标。
+
+#### server
+
+==必填==
+
+应答 `PTR` 查询的 DNS 服务器标签，通常是 [TCP](/zh/configuration/dns/server/tcp/) 服务器。
+没有该标签的 DNS 服务器时 sing-box 无法启动。
+
+#### timeout
+
+`PTR` 查询的超时时间，默认为 `1s`。

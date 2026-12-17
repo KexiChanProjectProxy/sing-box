@@ -39,6 +39,7 @@ const (
 	RuleActionTypeHijackDNS    = "hijack-dns"
 	RuleActionTypeSniff        = "sniff"
 	RuleActionTypeResolve      = "resolve"
+	RuleActionTypeFakeIPSniff  = "fakeip-sniff"
 	RuleActionTypePredefined   = "predefined"
 )
 

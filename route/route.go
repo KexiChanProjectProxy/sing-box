@@ -498,7 +498,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
 			if metadata.Network != N.NetworkUDP || len(firstPacket) == 0 {
 				return continueResult
 			}
-			if sniff.Skip(&metadata) || metadata.Protocol != "" {
+			if metadata.FakeIPSniffed || sniff.Skip(&metadata) || metadata.Protocol != "" {
 				continue
 			}
 			if len(action.PacketSniffers) == 0 && len(action.StreamSniffers) > 0 {
@@ -574,6 +574,11 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
 				r.logger.DebugEventContext(ctx, "route.pre_match", "pre-match", append(ruleLogFields(currentRuleIndex, currentRule), log.Err(resolveErr))...)
 				return adapter.PreMatchResult{Action: adapter.PreMatchReject}
 			}
+		case *R.RuleActionFakeIPSniff:
+			// Restore the domain here as prepareMatchMetadata does for a local
+			// fakeip, so later rules keep their L3 decisions (bypass, flow
+			// outbounds, ICMP). The full routing pass reuses the cached result.
+			r.actionFakeIPSniff(ctx, &metadata, action)
 		default:
 			return continueResult
 		}
@@ -844,6 +849,8 @@ match:
 			if fatalErr != nil {
 				return
 			}
+		case *R.RuleActionFakeIPSniff:
+			r.actionFakeIPSniff(ctx, metadata, action)
 		}
 		actionType := currentRule.Action().Type()
 		if actionType == C.RuleActionTypeRoute ||
@@ -870,7 +877,10 @@ func (r *Router) actionSniff(
 	ctx context.Context, metadata *adapter.InboundContext, action *R.RuleActionSniff,
 	inputConn net.Conn, inputPacketConn N.PacketConn, inputBuffers []*buf.Buffer, inputPacketBuffers []*N.PacketBuffer,
 ) (buffer *buf.Buffer, packetBuffers []*N.PacketBuffer, fatalErr error) {
-	if sniff.Skip(metadata) {
+	if metadata.FakeIPSniffed {
+		r.logger.DebugEventContext(ctx, "route.sniff.skipped", "sniff skipped due to domain restored by fakeip-sniff")
+		return
+	} else if sniff.Skip(metadata) {
 		r.logger.DebugEventContext(ctx, "route.sniff.skipped", "sniff skipped due to port considered as server-first")
 		return
 	} else if metadata.Protocol != "" {

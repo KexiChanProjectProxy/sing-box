@@ -13,13 +13,14 @@ import (
 )
 
 type _RuleAction struct {
-	Action              string                    `json:"action,omitempty" enum:"route,route-options,bypass,reject,hijack-dns,sniff,resolve"`
+	Action              string                    `json:"action,omitempty" enum:"route,route-options,bypass,reject,hijack-dns,sniff,resolve,fakeip-sniff"`
 	RouteOptions        RouteActionOptions        `json:"-"`
 	RouteOptionsOptions RouteOptionsActionOptions `json:"-"`
 	BypassOptions       RouteActionOptions        `json:"-"`
 	RejectOptions       RejectActionOptions       `json:"-"`
 	SniffOptions        RouteActionSniff          `json:"-"`
 	ResolveOptions      RouteActionResolve        `json:"-"`
+	FakeIPSniffOptions  RouteActionFakeIPSniff    `json:"-"`
 }
 
 type RuleAction _RuleAction
@@ -45,6 +46,8 @@ func (r RuleAction) MarshalJSON() ([]byte, error) {
 		v = r.SniffOptions
 	case C.RuleActionTypeResolve:
 		v = r.ResolveOptions
+	case C.RuleActionTypeFakeIPSniff:
+		v = r.FakeIPSniffOptions
 	default:
 		return nil, E.New("unknown rule action: " + r.Action)
 	}
@@ -73,6 +76,8 @@ func (r *RuleAction) UnmarshalJSON(data []byte) error {
 		v = &r.SniffOptions
 	case C.RuleActionTypeResolve:
 		v = &r.ResolveOptions
+	case C.RuleActionTypeFakeIPSniff:
+		v = &r.FakeIPSniffOptions
 	default:
 		return E.New("unknown rule action: " + r.Action)
 	}
@@ -303,6 +308,11 @@ type RouteActionResolve struct {
 	ClientSubnet           *badoption.Prefixable `json:"client_subnet,omitempty"`
 }
 
+type RouteActionFakeIPSniff struct {
+	Server  string             `json:"server,omitempty" reference:"dns_server"`
+	Timeout badoption.Duration `json:"timeout,omitempty"`
+}
+
 type DNSRouteActionPredefined struct {
 	Rcode  *DNSRCode                            `json:"rcode,omitempty"`
 	Answer badoption.Listable[DNSRecordOptions] `json:"answer,omitempty"`
@@ -362,6 +372,10 @@ func routeActionUnion(builder schema.Builder) (*schema.Node, error) {
 		{action: C.RuleActionTypeHijackDNS},
 		{action: C.RuleActionTypeSniff, structType: reflect.TypeFor[RouteActionSniff]()},
 		{action: C.RuleActionTypeResolve, structType: reflect.TypeFor[RouteActionResolve]()},
+		{action: C.RuleActionTypeFakeIPSniff, structType: reflect.TypeFor[RouteActionFakeIPSniff](), build: func(variant *schema.Node) error {
+			variant.Required = append(variant.Required, "server")
+			return nil
+		}},
 	})
 }
 

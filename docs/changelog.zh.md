@@ -2,6 +2,13 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.7
+
+* 新增路由动作 [`fakeip-sniff`](/zh/configuration/route/rule_action/#fakeip-sniff)：通过 `PTR` 查询向外部 fakeip DNS 服务器获取假 IP 背后的域名，并按该域名路由连接。
+  域名还原后，后续的 `sniff` 动作会被跳过。
+  任何失败都保留 IP 地址作为目标。
+  域名按 `PTR` 记录的 TTL 缓存，失败结果缓存 1 秒，与 DNS 缓存分开
+
 #### 1.14.4.6
 
 * Clash API 新增[运行时选项](/configuration/experimental/clash-api/#runtime-options)：`GET` 与 `PATCH /runtime/outbounds/{name}` 以及批量 `PATCH /runtime/outbounds`，无需重启即可读取和修改运行中的 `loadbalance`（成员以外的所有选项）或 `anytls` 出站（会话选项）。

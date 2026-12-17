@@ -103,6 +103,7 @@ type InboundContext struct {
 	QueryClientSubnet                   netip.Prefix
 	QueryDNSSEC                         bool
 	FakeIP                              bool
+	FakeIPSniffed                       bool
 	PreMatch                            bool
 
 	// rule cache

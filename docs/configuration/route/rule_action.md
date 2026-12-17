@@ -364,3 +364,59 @@ Append a `edns0-subnet` OPT extra record with the specified IP prefix to every q
 If value is an IP address instead of prefix, `/32` or `/128` will be appended automatically.
 
 Will override `dns.client_subnet`.
+
+### fakeip-sniff
+
+!!! question "Since sing-box 1.14.4.7"
+
+```json
+{
+  "action": "fakeip-sniff",
+  "server": "",
+  "timeout": ""
+}
+```
+
+`fakeip-sniff` restores the domain behind a fake IP handed out by an external fakeip DNS server.
+
+It sends a `PTR` query for the destination address (`in-addr.arpa` or `ip6.arpa`) to `server`.
+If the response holds a `PTR` record, the connection is routed by that domain, as if a local [fakeip](/configuration/dns/server/fakeip/) server had answered:
+the destination becomes the domain with the same port, later `domain` rules match it, and UDP replies keep the original fake IP as their source.
+As with a local fakeip, the lookup also runs when a TUN inbound pre-matches a connection, ICMP included, so later `bypass` and route rules still apply there;
+a destination that must stay at the IP layer then needs a later [resolve](#resolve) action, as with a local fakeip.
+
+The action only runs when the destination is an IP address. Select the fake range with a rule, for example:
+
+```json
+{
+  "ip_cidr": ["198.18.0.0/15"],
+  "action": "fakeip-sniff",
+  "server": "external-fakeip"
+}
+```
+
+The range must not overlap the range of a local fakeip server: a local fakeip address is restored from the local store before any rule runs,
+and an address in that range that the local store does not know closes the connection.
+
+After a successful lookup, a later [sniff](#sniff) action does nothing, so a sniffed TLS SNI or HTTP host cannot replace the domain.
+To match `protocol` as well, put `sniff` before `fakeip-sniff`; the domain from the `PTR` record still wins.
+
+Every failure (timeout, `NXDOMAIN`, no `PTR` record, server unreachable) is logged as a warning and leaves the destination unchanged, and later rules match the IP address.
+
+The action keeps its own cache instead of the DNS cache, so `dns` cache settings such as `min_ttl`, `disable_expire`, `optimistic` and `cache_file.store_dns` do not apply:
+a domain is cached for the TTL of its `PTR` record (not at all if the TTL is 0), and a failure for 1 second, whatever negative TTL the server sends.
+Concurrent connections to one address share one query. The cache is cleared when the network changes.
+
+With the default endpoint-independent UDP NAT, a UDP socket that sends to several fake IPs is restored by the first destination only;
+packets to the other fake IPs keep their IP destination.
+
+#### server
+
+==Required==
+
+Tag of the DNS server that answers the `PTR` queries, usually a [TCP](/configuration/dns/server/tcp/) server.
+sing-box does not start if no DNS server has this tag.
+
+#### timeout
+
+Timeout of the `PTR` query, `1s` by default.

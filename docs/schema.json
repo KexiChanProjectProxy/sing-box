@@ -13097,6 +13097,9 @@
               "additionalProperties": {
                 "type": "integer"
               }
+            },
+            "periodic_probe": {
+              "type": "string"
             }
           },
           "required": [
@@ -16937,6 +16940,25 @@
           },
           "required": [
             "action"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "fakeip-sniff"
+            },
+            "server": {
+              "type": "string",
+              "x-tag-reference": "dns_server"
+            },
+            "timeout": {
+              "$ref": "#/$defs/Duration"
+            }
+          },
+          "required": [
+            "action",
+            "server"
           ]
         }
       ]

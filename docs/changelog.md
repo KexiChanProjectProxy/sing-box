@@ -2,6 +2,13 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.7
+
+* Add the [`fakeip-sniff`](/configuration/route/rule_action/#fakeip-sniff) route action: it asks an external fakeip DNS server for the domain behind a fake IP with a `PTR` query, and routes the connection by that domain.
+  A later `sniff` action is skipped once the domain is restored.
+  Any failure leaves the IP address as the destination.
+  Domains are cached for the `PTR` record's TTL and failures for 1 second, apart from the DNS cache
+
 #### 1.14.4.6
 
 * Add [runtime options](/configuration/experimental/clash-api/#runtime-options) to the Clash API: `GET` and `PATCH /runtime/outbounds/{name}`, and a batch `PATCH /runtime/outbounds`, read and change the options of a running `loadbalance` (all but its members) or `anytls` outbound (its session options) without restarting.

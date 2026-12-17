@@ -95,6 +95,18 @@ func NewRuleAction(logger log.StructuredLogger, action option.RuleAction) (adapt
 			RewriteTTL:             action.ResolveOptions.RewriteTTL,
 			ClientSubnet:           action.ResolveOptions.ClientSubnet.Build(netip.Prefix{}),
 		}, nil
+	case C.RuleActionTypeFakeIPSniff:
+		if action.FakeIPSniffOptions.Server == "" {
+			return nil, E.New("missing DNS server for fakeip-sniff")
+		}
+		timeout := time.Duration(action.FakeIPSniffOptions.Timeout)
+		if timeout <= 0 {
+			timeout = C.FakeIPSniffTimeout
+		}
+		return &RuleActionFakeIPSniff{
+			Server:  action.FakeIPSniffOptions.Server,
+			Timeout: timeout,
+		}, nil
 	default:
 		panic(F.ToString("unknown rule action: ", action.Action))
 	}
@@ -631,6 +643,19 @@ func (r *RuleActionResolve) String() string {
 	} else {
 		return F.ToString("resolve(", strings.Join(options, ","), ")")
 	}
+}
+
+type RuleActionFakeIPSniff struct {
+	Server  string
+	Timeout time.Duration
+}
+
+func (r *RuleActionFakeIPSniff) Type() string {
+	return C.RuleActionTypeFakeIPSniff
+}
+
+func (r *RuleActionFakeIPSniff) String() string {
+	return F.ToString("fakeip-sniff(", r.Server, ",timeout=", r.Timeout.String(), ")")
 }
 
 type RuleActionPredefined struct {

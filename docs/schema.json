@@ -13097,6 +13097,21 @@
               "additionalProperties": {
                 "type": "integer"
               }
+            },
+            "periodic_probe": {
+              "type": "string"
+            },
+            "enable_time": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "enable_time_zone": {
+              "type": "string"
             }
           },
           "required": [

@@ -203,6 +203,7 @@ An update made before the first health result keeps the startup pool, the unmeas
 | `idle_timeout` | The next tick. |
 | `url` | The next health check. |
 | `periodic_probe` | `off` stops the ticker at once. `all` or `pool` start it at the next connection through the group, and the next tick probes what it says. |
+| `enable_time`, `enable_time_zone` | At once, as at a window boundary: members leave or join the pool without interrupting connections, and their idle connections are suspended or resumed. A patch replaces the whole `enable_time` map. |
 
 `GET /group/{name}/delay` runs a health check on demand.
 It probes every member at once, whatever `periodic_probe` says, even a member measured moments ago, stores each result, and ranks the pool again before it answers.

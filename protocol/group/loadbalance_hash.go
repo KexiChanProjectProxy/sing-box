@@ -30,6 +30,9 @@ type Candidate struct {
 type CandidateSnapshot struct {
 	Candidates []Candidate
 	Generation uint64
+	// Seed marks the unmeasured startup pool, published before any health
+	// result; see LoadBalance.seedInitialSnapshot.
+	Seed bool
 }
 
 var (

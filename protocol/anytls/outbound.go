@@ -50,6 +50,12 @@ type Outbound struct {
 	statsAccess           sync.Mutex
 	statsCancel           context.CancelFunc
 	serverReports         serverReports
+
+	// dropIdle is set while nothing references the outbound, which suspends
+	// its idle session pool; see SetKeepIdleConnections. It is guarded by
+	// idleAccess.
+	dropIdle   bool
+	idleAccess sync.Mutex
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.StructuredLogger, tag string, options option.AnyTLSOutboundOptions) (adapter.Outbound, error) {
@@ -125,6 +131,7 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	h.statsAccess.Unlock()
 	client.SetSelectHandler(h.logSelectedSession)
 	h.applyServerStatsHandler()
+	h.applyIdleSuspend()
 	scope.Add(h.closeClient)
 	h.uotClient = &uot.Client{
 		Dialer:  anytlsDialer(client.CreateProxy),
@@ -176,6 +183,11 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 	switch N.NetworkName(network) {
 	case N.NetworkTCP:
 		adapter.LogOutboundConnection(h.logger, ctx, destination)
+		if adapter.KeepSessionFromContext(ctx) {
+			// A latency test warms a session and times the next stream on
+			// it, which a suspended pool must keep for it.
+			ctx = anytls.ContextWithKeepSession(ctx)
+		}
 		return h.client.CreateProxy(ctx, destination)
 	case N.NetworkUDP:
 		adapter.LogOutboundPacket(h.logger, ctx, destination)

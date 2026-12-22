@@ -44,8 +44,11 @@ func (s *HistoryStorage) NotifyUpdated() {
 	s.notifyUpdated()
 }
 
+// An empty tag, which a group resolves to while it selects no member, as a
+// loadbalance whose members are all outside their enable_time windows, has
+// no history: it is never stored, and deleting it changes nothing.
 func (s *HistoryStorage) LoadURLTestHistory(tag string) *adapter.URLTestHistory {
-	if s == nil {
+	if s == nil || tag == "" {
 		return nil
 	}
 	s.access.RLock()
@@ -54,6 +57,9 @@ func (s *HistoryStorage) LoadURLTestHistory(tag string) *adapter.URLTestHistory 
 }
 
 func (s *HistoryStorage) DeleteURLTestHistory(tag string) {
+	if tag == "" {
+		return
+	}
 	s.access.Lock()
 	delete(s.delayHistory, tag)
 	s.notifyUpdated()
@@ -61,6 +67,9 @@ func (s *HistoryStorage) DeleteURLTestHistory(tag string) {
 }
 
 func (s *HistoryStorage) StoreURLTestHistory(tag string, history *adapter.URLTestHistory) {
+	if tag == "" {
+		return
+	}
 	s.access.Lock()
 	s.delayHistory[tag] = history
 	s.notifyUpdated()

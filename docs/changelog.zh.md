@@ -2,6 +2,19 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.7
+
+* `loadbalance` 新增 [`enable_time`](/zh/configuration/outbound/loadbalance/#enable_time)：为每个成员设置每天接收新连接的 `HH:MM-HH:MM` 时间段，按 [`enable_time_zone`](/zh/configuration/outbound/loadbalance/#enable_time_zone) 解释。
+  不在时间段内的成员离开候选池、故障转移和 TUN 流量选择，已有连接服务到结束，不参与定时健康检查。
+  分组不再引用它，因此除非其他地方仍在使用，它会丢弃空闲连接。
+  时间表及其为重新启用成员发起的健康检查引起的候选池变化不中断任何连接。
+  两个选项都可通过 Clash API 在运行时修改
+* AnyTLS 出站与上游其他出站一样遵循[引用状态](/zh/configuration/outbound/anytls/#未被引用的出站)：没有被引用的出站（例如未被选中的 `urltest` 成员）会暂停空闲会话池（空闲会话关闭，会话上最后一个连接结束后即关闭，`ensure_idle_session` 不再建立会话），直到重新被引用。
+  对这类出站的 URL 测试仍测量预热过的会话
+* 对未选中任何成员的分组（例如成员全部不在时间段内的 `loadbalance`）做 URL 测试时，不再以空标签存储延迟
+* 更新 sing-anytls 至 v0.0.14-kexi.15
+* `docs/schema.json` 补上了 `loadbalance` 缺失的 `periodic_probe`
+
 #### 1.14.4.6
 
 * Clash API 新增[运行时选项](/configuration/experimental/clash-api/#runtime-options)：`GET` 与 `PATCH /runtime/outbounds/{name}` 以及批量 `PATCH /runtime/outbounds`，无需重启即可读取和修改运行中的 `loadbalance`（成员以外的所有选项）或 `anytls` 出站（会话选项）。

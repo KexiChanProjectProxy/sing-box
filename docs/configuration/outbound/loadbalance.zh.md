@@ -38,7 +38,9 @@
   "override_ip": "",
   "latency_mode": "url_test",
   "latency_offset": {},
-  "periodic_probe": "all"
+  "periodic_probe": "all",
+  "enable_time": {},
+  "enable_time_zone": ""
 }
 ```
 
@@ -371,11 +373,72 @@ score = Σ 权重 × 指标
 
 使用 `pool` 时，池外成员（包括备用成员）只在通过 Clash API 请求检查时，或池为空后（此时下一次检查探测所有成员）才会被测量。
 
+#### enable_time
+
+==可选==
+
+成员每天接收新连接的时间段，格式为成员 tag 到 `HH:MM-HH:MM` 时间段列表的映射。
+
+```json
+{
+  "primary_outbounds": ["hk-1", "jp-1"],
+  "enable_time": {
+    "hk-1": ["08:00-12:00", "22:00-02:00"]
+  },
+  "enable_time_zone": "Asia/Shanghai"
+}
+```
+
+时间段包含开始时刻，不包含结束时刻。
+结束早于开始时跨过午夜，`22:00-02:00` 即从 22:00 到次日 02:00；结束可以写 `24:00`。
+开始与结束相同的时间段会被拒绝；要让成员全天启用，不写它即可。
+键必须是 `primary_outbounds` 或 `backup_outbounds` 中的 tag；没有配置的成员始终启用。
+
+不在时间段内的成员：
+
+* 不接收新连接：它离开候选池，[连接级故障转移](#连接级故障转移)会跳过它（即使在一个连接的多次尝试之间时间段结束），`empty_pool_action` `random` 也会跳过它。
+  TUN 流量和 Clash API（`now`）使用的选择同样跳过它；所有成员都被禁用时没有可选成员。
+  所有主出站都不在时间段内时，由健康的备用出站接替，与没有健康主出站时相同；
+* 已有连接照常服务到结束；
+* 不参与定时健康检查，探测不会因此建立连接。
+  通过 Clash API 请求的检查仍会探测它。
+  本身是 `urltest` 或 `loadbalance` 的成员会运行自己的健康检查，在 `idle_timeout` 内无人使用后才停止；
+* 不维护空闲连接，除非其他地方仍在使用它。
+  分组不再引用它，而没有被引用的出站会丢弃空闲连接（与上游 sing-box 对未引用出站的处理相同）：[`anytls`](/zh/configuration/outbound/anytls/#未被引用的出站) 成员关闭空闲会话，会话上最后一个连接结束后即关闭，不再为 `ensure_idle_session` 建立会话；多路复用和基于 QUIC 的成员也同样关闭空闲连接。
+  这也作用于嵌套分组；仍被路由、`selector`、其他分组或任何地方引用的成员会保留空闲连接。
+  `noisy-shuttle`、`firefox-vpn`、`cloudflare-warp`、`naive`、`tor` 和标准 gRPC 传输（`with_grpc`）没有空闲连接管理，其会话或隧道始终保持。
+
+本分组或嵌套 `loadbalance` 中 `enable_time` 引起的候选池变化不会中断任何连接，无论 [`interrupt_exist_connections`](#interrupt_exist_connections) 如何设置。
+随后由下面所述健康检查引起的候选池变化，在该检查完成之前也不会中断连接。
+之后因其他原因（例如某成员健康检查失败）引起的候选池变化，会按 `interrupt_exist_connections` 中断连接，包括仍由已禁用成员服务的连接；保持其默认值 `false`，这些连接才会服务到结束。
+内部连接（例如经该分组路由的 DNS 查询）无论如何都会被这类变化中断，与以前相同。
+本分组之上的 `urltest` 或 `selector` 按其自身规则处理：启用了 `interrupt_exist_connections` 的 `urltest` 因本分组时间段清空而切换到其他成员时，与其他切换一样会中断连接。
+
+成员状态变化时，分组会立即对时间段刚开始的成员（其存储的延迟可能已过时）以及不在候选池中的已启用成员（例如接替被禁用主出站的备用出站）做健康检查。
+`periodic_probe` 为 `pool` 时、以及分组在 `idle_timeout` 内无人使用时也会如此；为 `off` 时不会。
+重新启用的成员若有上次健康结果，会先按其加入候选池，其空闲连接也重新保留。
+启动时候选池只包含已启用的成员，由启动健康检查测量；启动时即被禁用的成员会记录日志，但不算作一次变化，也不触发检查。
+没有配置 `enable_time` 的分组不运行自己的时间表；含有嵌套分组的分组每分钟检查一次它们的时间表，因此嵌套的 `loadbalance` 因时间段而清空后，父分组最多一分钟内不再选它，期间连接会故障转移到其他成员。
+启动时即被禁用、配置了 `ensure_idle_session` 的 anytls 成员，在 sing-box 启动过程中、首次判定出站未被引用之前，可能会建立空闲会话。
+
+时间段在边界时刻（精确到秒）生效，墙上时钟至少每分钟检查一次，因此修改系统时间后最多一分钟内跟上。
+成员状态每次变化都会以 info 级别记录 `loadbalance.enable_time.disabled` 或 `loadbalance.enable_time.enabled`。
+
+#### enable_time_zone
+
+==可选==
+
+解释 `enable_time` 的时区：IANA 名称如 `Asia/Shanghai`、`UTC`，或固定偏移如 `+08:00`。
+为空或 `Local` 时使用运行 sing-box 的机器的本地时区，Clash API 中显示为 `Local`。
+
+IANA 名称依赖系统时区数据库，Windows 和精简容器可能没有；固定偏移不需要时区数据库，但不随夏令时变化。
+
 #### interrupt_exist_connections
 
 ==可选==
 
 当健康候选**集合**（成员）发生变化时，中断现有连接；同一集合内后续连接哈希到不同成员时不会中断。
+[`enable_time`](#enable_time) 及其后的健康检查引起的变化从不中断连接。
 
 仅入站连接受此设置影响，内部连接将始终被中断。
 
@@ -397,7 +460,7 @@ score = Σ 权重 × 指标
 
 ### 启动行为
 
-出站立即启动，并用全部主出站预填充候选池。后台健康检查随后用健康的 Top-N 集合替换该预填充。尚未产生延迟的嵌套 `loadbalance` / `urltest` 成员会保留预填充。仅在已有健康结果且没有任何候选健康时，才使用 `empty_pool_action`。叶子成员 HTTP 探测失败仍会清空候选池，但在默认的 `error` 下，连接仍会先按[连接级故障转移](#连接级故障转移)尝试全部已配置成员，全部失败才报错。
+出站立即启动，并用 [`enable_time`](#enable_time) 启用的全部主出站预填充候选池；没有启用的主出站时，用启用的备用出站。后台健康检查随后用健康的 Top-N 集合替换该预填充。尚未产生延迟的嵌套 `loadbalance` / `urltest` 成员会保留预填充。仅在已有健康结果且没有任何候选健康时，才使用 `empty_pool_action`。叶子成员 HTTP 探测失败仍会清空候选池，但在默认的 `error` 下，连接仍会先按[连接级故障转移](#连接级故障转移)尝试全部已配置成员，全部失败才报错。
 
 ### 健康检查
 

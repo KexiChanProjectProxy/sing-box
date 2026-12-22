@@ -145,7 +145,7 @@ func TestHealthyCandidatesScoresWithLatencyWindow(t *testing.T) {
 	lb.observeDelay("b", 100)
 	lb.observeDelay("b", 100)
 	lb.observeDelay("b", 10)
-	got := lb.healthyCandidates(lb.cfg(), lb.primaryTags, lb.primaryOutbounds, true, false)
+	got := lb.healthyCandidates(lb.cfg(), time.Now(), lb.primaryTags, lb.primaryOutbounds, true, false)
 
 	var candidateB *Candidate
 	for i := range got {

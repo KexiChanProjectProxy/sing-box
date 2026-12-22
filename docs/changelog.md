@@ -9,7 +9,10 @@ icon: material/alert-decagram
   The group stops referencing it, so it drops its idle connections unless something else still uses it.
   Pool changes made by the schedule, and by the health check it starts for members brought back, interrupt no connection.
   Both options can change at runtime through the Clash API
-* AnyTLS outbounds follow [reference state](/configuration/outbound/anytls/#unreferenced-outbounds) like upstream's other outbounds: one that nothing references, such as a `urltest` member not selected, suspends its idle session pool (idle sessions close, a session closes once its last connection ends, `ensure_idle_session` dials nothing) until it is referenced again
+* AnyTLS outbounds follow [reference state](/configuration/outbound/anytls/#unreferenced-outbounds) like upstream's other outbounds: one that nothing references, such as a `urltest` member not selected, suspends its idle session pool (idle sessions close, a session closes once its last connection ends, `ensure_idle_session` dials nothing) until it is referenced again.
+  A URL test of such an outbound still times a warmed session
+* A URL test of a group that selects no member, as a `loadbalance` whose members are all outside their windows, no longer stores a delay under an empty tag
+* Update sing-anytls to v0.0.14-kexi.15
 * `docs/schema.json` lists `periodic_probe` of `loadbalance`, which it was missing
 
 #### 1.14.4.6

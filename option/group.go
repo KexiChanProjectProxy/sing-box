@@ -123,6 +123,8 @@ type LoadBalanceOutboundOptions struct {
 	LatencyMode               string                           `json:"latency_mode,omitempty"`
 	LatencyOffset             map[string]int32                 `json:"latency_offset,omitempty"`
 	PeriodicProbe             string                           `json:"periodic_probe,omitempty"`
+	EnableTime                map[string][]string              `json:"enable_time,omitempty"`
+	EnableTimeZone            string                           `json:"enable_time_zone,omitempty"`
 }
 
 // Values of LoadBalanceOutboundOptions.PeriodicProbe: which members the
@@ -196,6 +198,12 @@ func (o LoadBalanceOutboundOptions) Check() error {
 		}
 	}
 	if err := CheckLatencyOffset(o.LatencyOffset, slices.Concat(o.PrimaryOutbounds, o.BackupOutbounds)); err != nil {
+		return err
+	}
+	if _, err := ParseEnableTime(o.EnableTime, slices.Concat(o.PrimaryOutbounds, o.BackupOutbounds)); err != nil {
+		return err
+	}
+	if _, err := LoadEnableTimeZone(o.EnableTimeZone); err != nil {
 		return err
 	}
 	// Check duplicate tags between primary and backup
@@ -318,6 +326,8 @@ type LoadBalanceRuntimeOptions struct {
 	LatencyMode               string                 `json:"latency_mode"`
 	LatencyOffset             map[string]int32       `json:"latency_offset"`
 	PeriodicProbe             string                 `json:"periodic_probe"`
+	EnableTime                map[string][]string    `json:"enable_time"`
+	EnableTimeZone            string                 `json:"enable_time_zone"`
 }
 
 type LoadBalanceRuntimeTopN struct {
@@ -353,6 +363,8 @@ func (o LoadBalanceOutboundOptions) RuntimeOptions() LoadBalanceRuntimeOptions {
 		LatencyMode:               o.LatencyMode,
 		LatencyOffset:             maps.Clone(o.LatencyOffset),
 		PeriodicProbe:             o.PeriodicProbe,
+		EnableTime:                cloneEnableTime(o.EnableTime),
+		EnableTimeZone:            o.EnableTimeZone,
 	}
 	if o.TopN != nil {
 		runtime.TopN.Primary = o.TopN.Primary
@@ -370,6 +382,9 @@ func (o LoadBalanceOutboundOptions) RuntimeOptions() LoadBalanceRuntimeOptions {
 	}
 	if runtime.LatencyOffset == nil {
 		runtime.LatencyOffset = map[string]int32{}
+	}
+	if runtime.EnableTime == nil {
+		runtime.EnableTime = map[string][]string{}
 	}
 	if runtime.Hash.KeyParts == nil {
 		runtime.Hash.KeyParts = []string{}
@@ -396,12 +411,16 @@ func (o LoadBalanceOutboundOptions) WithRuntimeOptions(runtime LoadBalanceRuntim
 		OverrideIP:                runtime.OverrideIP,
 		LatencyMode:               runtime.LatencyMode,
 		PeriodicProbe:             runtime.PeriodicProbe,
+		EnableTimeZone:            runtime.EnableTimeZone,
 	}
 	if len(runtime.Sorter) > 0 {
 		options.Sorter = runtime.Sorter
 	}
 	if len(runtime.LatencyOffset) > 0 {
 		options.LatencyOffset = runtime.LatencyOffset
+	}
+	if len(runtime.EnableTime) > 0 {
+		options.EnableTime = runtime.EnableTime
 	}
 	hash := LoadBalanceHashOptions(runtime.Hash)
 	if len(hash.KeyParts) == 0 {
@@ -411,4 +430,15 @@ func (o LoadBalanceOutboundOptions) WithRuntimeOptions(runtime LoadBalanceRuntim
 		options.Hash = &hash
 	}
 	return options
+}
+
+func cloneEnableTime(enableTime map[string][]string) map[string][]string {
+	if enableTime == nil {
+		return nil
+	}
+	cloned := make(map[string][]string, len(enableTime))
+	for tag, ranges := range enableTime {
+		cloned[tag] = slices.Clone(ranges)
+	}
+	return cloned
 }

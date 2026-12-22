@@ -36,6 +36,7 @@ var (
 	_ adapter.URLTestGroup             = (*LoadBalance)(nil)
 	_ adapter.OutboundWithPreferDomain = (*LoadBalance)(nil)
 	_ adapter.ConnectionSelectingGroup = (*LoadBalance)(nil)
+	_ adapter.Referrer                 = (*LoadBalance)(nil)
 )
 
 type LoadBalance struct {
@@ -68,6 +69,46 @@ type LoadBalance struct {
 	latencyRecorderFactory func() *transportstats.Recorder
 	// statsEnabled is set once the sorter reads transport statistics.
 	statsEnabled atomic.Bool
+	// clock overrides the time enable_time is read at, for tests. nil reads
+	// the wall clock.
+	clock func() time.Time
+	// scheduleKey names the members enable_time disabled when the published
+	// snapshot was built; it is guarded by rebuildMu.
+	scheduleKey string
+	// scheduleMu serialises reconcileSchedule, and guards memberDisabled,
+	// the state last applied to each member, and scheduleClosed.
+	scheduleMu     sync.Mutex
+	memberDisabled map[string]bool
+	scheduleClosed bool
+	// scheduleWake wakes the schedule loop after a runtime change.
+	scheduleWake chan struct{}
+	// settling counts the enable_time changes whose health check has not
+	// finished; pool changes meanwhile interrupt nothing.
+	settling atomic.Int64
+	// checkMembers overrides how those members are checked, for tests. nil
+	// uses the health check group.
+	checkMembers func(ctx context.Context, outbounds []adapter.Outbound)
+	// checkAccess guards the queue of members waiting for that check, the
+	// settling holds it releases, and whether its worker runs.
+	checkAccess  sync.Mutex
+	checkQueue   map[string]adapter.Outbound
+	checkHolds   int64
+	checkRunning bool
+	// publishedKey is scheduleKey, readable by the groups above this one
+	// without rebuildMu.
+	publishedKey atomic.Pointer[string]
+	// changePending is set when the published pool was built while a
+	// schedule change was pending, so that the next rebuild counts as part
+	// of it. Written with rebuildMu held.
+	changePending atomic.Bool
+	// appliedKey is the disabled key reconcileSchedule last applied.
+	appliedKey atomic.Pointer[string]
+	// reconciledPool holds the members in the pool when reconcileSchedule
+	// last ran; guarded by scheduleMu.
+	reconciledPool map[string]bool
+	// checkCtx is the context of those checks, which closeSchedule cancels.
+	checkCtx    context.Context
+	checkCancel context.CancelFunc
 }
 
 func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.StructuredLogger, tag string, options option.LoadBalanceOutboundOptions) (adapter.Outbound, error) {
@@ -91,6 +132,8 @@ func NewLoadBalance(ctx context.Context, router adapter.Router, logger log.Struc
 		primaryOutbounds: make(map[string]adapter.Outbound),
 		backupOutbounds:  make(map[string]adapter.Outbound),
 		interruptGroup:   interrupt.NewGroup(),
+		memberDisabled:   make(map[string]bool),
+		scheduleWake:     make(chan struct{}, 1),
 	}
 	lb.settings.Store(settings)
 	if settings.sorter.usesLatencyWindow {
@@ -132,6 +175,13 @@ func (l *LoadBalance) Start(stage adapter.StartStage, scope *adapter.Scope) erro
 	case adapter.StartStateStarted:
 		l.group.PostStart()
 		scope.Add(l.group.Close)
+		done := make(chan struct{})
+		go l.scheduleLoop(done)
+		scope.Add(func() error {
+			close(done)
+			l.closeSchedule()
+			return nil
+		})
 	}
 	return nil
 }
@@ -173,8 +223,9 @@ func (l *LoadBalance) start() error {
 	}
 	l.group = group
 	l.history = group.history
+	group.memberEligible = l.memberEnabled
 	l.enableTransportStats()
-	l.seedInitialSnapshot()
+	l.reconcileSchedule(true)
 	return nil
 }
 
@@ -280,14 +331,21 @@ func (l *LoadBalance) resolveStatsMember(detour adapter.Outbound) adapter.Outbou
 // best candidate, or the first configured member before any are scored.
 func (l *LoadBalance) now() string {
 	snapshot := l.snapshot.Load()
-	if snapshot != nil && len(snapshot.Candidates) > 0 {
-		return snapshot.Candidates[0].Tag
+	// A member enable_time disabled since the pool was published is skipped,
+	// and with every member disabled it is empty.
+	if snapshot != nil {
+		for _, candidate := range snapshot.Candidates {
+			if l.memberEnabled(candidate.Tag) {
+				return candidate.Tag
+			}
+		}
 	}
-	if len(l.primaryTags) > 0 {
-		return l.primaryTags[0]
-	}
-	if len(l.backupTags) > 0 {
-		return l.backupTags[0]
+	for _, tags := range [][]string{l.primaryTags, l.backupTags} {
+		for _, tag := range tags {
+			if l.memberEnabled(tag) {
+				return tag
+			}
+		}
 	}
 	return ""
 }
@@ -300,23 +358,104 @@ func (l *LoadBalance) All() []string {
 // group picks a member for each connection when it dials, so routing does
 // not resolve it to this member; see SelectsPerConnection.
 func (l *LoadBalance) Selected(network string) adapter.Outbound {
+	selected, _ := l.selected(network, make(map[selectionKey]selection))
+	return selected
+}
+
+// selection is what a nested loadbalance selected for a network within one
+// Selected call.
+type selection struct {
+	outbound adapter.Outbound
+	ok       bool
+}
+
+// selectionKey names a nested loadbalance asked for a network.
+type selectionKey struct {
+	group   *LoadBalance
+	network string
+}
+
+// selected is Selected that also reports whether the member carries network,
+// rather than being only the fallback. memo holds the answer of every nested
+// loadbalance already asked within the same call, so that groups shared by
+// several paths are asked once.
+func (l *LoadBalance) selected(network string, memo map[selectionKey]selection) (adapter.Outbound, bool) {
+	key := selectionKey{l, network}
+	if answer, done := memo[key]; done {
+		return answer.outbound, answer.ok
+	}
+	memo[key] = selection{}
+	outbound, ok := l.selectedUncached(network, memo)
+	memo[key] = selection{outbound, ok}
+	return outbound, ok
+}
+
+func (l *LoadBalance) selectedUncached(network string, memo map[selectionKey]selection) (adapter.Outbound, bool) {
 	// The best ranked candidate that can carry the network, so a TUN flow
 	// such as ping is not sent to a member without it.
+	// A member enable_time disabled since the pool was published is
+	// skipped, and with every member disabled there is none.
 	if snapshot := l.snapshot.Load(); snapshot != nil {
 		for _, candidate := range snapshot.Candidates {
-			if carriesNetwork(candidate.Outbound, network) {
-				return candidate.Outbound
+			if l.memberEnabled(candidate.Tag) && selectable(candidate.Outbound, network, memo) {
+				return candidate.Outbound, true
 			}
 		}
 	}
-	tag := l.now()
-	if detour, loaded := l.primaryOutbounds[tag]; loaded {
-		return detour
+	// Before any are ranked, or with none of the pool able to: the first
+	// enabled member that can, else the first enabled one that is not a
+	// nested group selecting nothing.
+	var fallback adapter.Outbound
+	for _, members := range []struct {
+		tags      []string
+		outbounds map[string]adapter.Outbound
+	}{{l.primaryTags, l.primaryOutbounds}, {l.backupTags, l.backupOutbounds}} {
+		for _, tag := range members.tags {
+			detour := members.outbounds[tag]
+			if detour == nil || !l.memberEnabled(tag) {
+				continue
+			}
+			if selectable(detour, network, memo) {
+				return detour, true
+			}
+			if _, isGroup := detour.(adapter.OutboundGroup); !isGroup && fallback == nil {
+				fallback = detour
+			}
+		}
 	}
-	if detour, loaded := l.backupOutbounds[tag]; loaded {
-		return detour
+	return fallback, false
+}
+
+// selectable reports whether detour can take a flow of network now: a member
+// that carries it, or a nested group whose current selection, followed down
+// through further groups, ends at one.
+func selectable(detour adapter.Outbound, network string, memo map[selectionKey]selection) bool {
+	for depth := 0; depth < maxGroupDepth; depth++ {
+		switch group := detour.(type) {
+		case *LoadBalance:
+			_, ok := group.selected(network, memo)
+			return ok
+		case adapter.OutboundGroup:
+			detour = group.Selected(network)
+			if detour == nil {
+				return false
+			}
+			continue
+		}
+		return carriesNetwork(detour, network)
 	}
-	return nil
+	return false
+}
+
+// emptyNested reports whether detour is a nested group that selects no member
+// for TCP or UDP now, followed down through further groups, as a loadbalance
+// whose members are all outside their enable_time windows; a seed leaves it
+// out.
+func emptyNested(detour adapter.Outbound, memo map[selectionKey]selection) bool {
+	if _, isGroup := detour.(adapter.OutboundGroup); !isGroup {
+		return false
+	}
+	return !selectable(detour, N.NetworkTCP, memo) && !selectable(detour, N.NetworkUDP, memo)
 }
 
 // carriesNetwork reports whether detour handles network. A nested group
@@ -434,14 +573,25 @@ func (l *LoadBalance) walk(ctx context.Context, selected Candidate, found bool, 
 
 // failoverAttempts builds the frozen per-connection attempt order: selected
 // first, then untried primaries by last raw delay, then untried backups by last
-// raw delay. Members that do not support network are skipped.
+// raw delay. Members that do not support network, and members outside their
+// enable_time, are skipped; the latter also covers a selection made from a
+// pool published just before a window closed.
 func (l *LoadBalance) failoverAttempts(selected *Candidate, network string) []Candidate {
-	offsets := l.cfg().latencyOffset
+	settings := l.cfg()
+	offsets := settings.latencyOffset
+	now := l.timeNow()
 	tried := make(map[string]struct{}, len(l.tags))
+	for _, tag := range l.tags {
+		if !settings.schedule.enabled(tag, now) {
+			tried[tag] = struct{}{}
+		}
+	}
 	attempts := make([]Candidate, 0, len(l.primaryTags)+len(l.backupTags))
 	if selected != nil && selected.Outbound != nil && common.Contains(selected.Outbound.Network(), network) {
-		attempts = append(attempts, *selected)
-		tried[selected.Tag] = struct{}{}
+		if _, disabled := tried[selected.Tag]; !disabled {
+			attempts = append(attempts, *selected)
+			tried[selected.Tag] = struct{}{}
+		}
 	}
 	attempts = append(attempts, l.poolByLastDelay(l.primaryTags, l.primaryOutbounds, true, network, tried, offsets)...)
 	attempts = append(attempts, l.poolByLastDelay(l.backupTags, l.backupOutbounds, false, network, tried, offsets)...)
@@ -484,6 +634,10 @@ func (l *LoadBalance) dialAttempts(ctx context.Context, attempts []Candidate, di
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return Candidate{}, tried, ctxErr
 		}
+		if !l.memberEnabled(candidate.Tag) {
+			// Its window closed while an earlier attempt was dialing.
+			continue
+		}
 		tried = append(tried, candidate.Tag)
 		err := dial(ctx, candidate.Outbound)
 		if err == nil {
@@ -497,6 +651,9 @@ func (l *LoadBalance) dialAttempts(ctx context.Context, attempts []Candidate, di
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return Candidate{}, tried, ctxErr
+	}
+	if lastErr == nil {
+		return Candidate{}, tried, l.emptyPoolError()
 	}
 	return Candidate{}, tried, lastErr
 }
@@ -591,6 +748,11 @@ func computeHashKey(hash *option.LoadBalanceHashOptions, metadata adapter.Inboun
 
 // rebuildSnapshot re-ranks the members and republishes the candidate pool.
 //
+// A pool change interrupts the group's connections as
+// interrupt_exist_connections says, except when enable_time disabled or
+// enabled a member since the published pool was built: a member leaving its
+// window serves its connections to the end, and the others keep theirs.
+//
 // It reads the previous snapshot, derives the next one from it and stores the
 // result, so concurrent rebuilds are serialised: the Clash API can call it
 // through PerformUpdateCheck while a health check round is calling it, and
@@ -599,19 +761,62 @@ func computeHashKey(hash *option.LoadBalanceHashOptions, metadata adapter.Inboun
 func (l *LoadBalance) rebuildSnapshot() {
 	l.rebuildMu.Lock()
 	defer l.rebuildMu.Unlock()
+	l.rebuildLocked(l.cfg(), l.timeNow())
+}
+
+// refreshPool publishes the pool for settings at now: the startup seed again
+// while no health result has replaced it, a ranked pool otherwise.
+func (l *LoadBalance) refreshPool(settings *loadBalanceSettings, now time.Time) {
+	l.rebuildMu.Lock()
+	defer l.rebuildMu.Unlock()
+	if snap := l.snapshot.Load(); snap == nil || snap.Seed {
+		l.seedLocked(settings, now)
+		return
+	}
+	l.rebuildLocked(settings, now)
+}
+
+// rebuildLocked is rebuildSnapshot with rebuildMu held, reading one set of
+// settings and one time throughout, so that the interrupt decision and the
+// pool it publishes agree.
+func (l *LoadBalance) rebuildLocked(settings *loadBalanceSettings, now time.Time) {
+	scheduleKey, settling, pending := l.scheduleStateDetail(settings, now)
 	snap := l.snapshot.Load()
 	var previous []Candidate
 	if snap != nil {
 		previous = snap.Candidates
 	}
-	candidates := l.computeCandidates(previous, false)
-	if len(candidates) == 0 && snap != nil && snapshotAllZeroLatency(snap) && l.hasPendingSelfTestingMember() {
+	candidates := l.computeCandidates(settings, now, previous, false)
+	// Nested groups read their own clock and settle on their own: a window
+	// boundary or a settle landing while the members were ranked shows in
+	// a second read, and counts as a schedule change too.
+	afterKey, afterSettling, afterPending := l.scheduleStateDetail(settings, l.timeNow())
+	// A rebuild after one made while a change was pending counts as part
+	// of that change too.
+	scheduleChanged := scheduleKey != l.scheduleKey || afterKey != scheduleKey || l.changePending.Load()
+	settling = settling || afterSettling
+	pending = pending || afterPending || afterKey != scheduleKey
+	if len(candidates) == 0 && snap != nil && (snap.Seed || snapshotAllZeroLatency(snap)) && l.hasPendingSelfTestingMember(settings, now) {
 		return
 	}
+	// The key the candidates were ranked under, recorded once the pool is
+	// published, so that a group above never reads it with the pool before.
+	// While a change is pending, such as a nested group's check after its
+	// window opened, the next rebuild, which its result fills, counts as
+	// part of the change.
+	defer func() {
+		l.changePending.Store(pending)
+		l.setScheduleKey(scheduleKey)
+	}()
 	if snap != nil && sameCandidateSet(snap.Candidates, candidates) {
 		l.snapshot.Store(&CandidateSnapshot{
 			Candidates: candidates,
 			Generation: snap.Generation,
+			// An empty seed, every member disabled, stays a seed while no
+			// member has a health result, so that a window opening
+			// publishes the members unmeasured rather than an empty
+			// pool. Once one has, the pool is ranked from results.
+			Seed: snap.Seed && len(candidates) == 0 && !l.anyMemberMeasured(),
 		})
 		return
 	}
@@ -623,8 +828,8 @@ func (l *LoadBalance) rebuildSnapshot() {
 		Candidates: candidates,
 		Generation: generation,
 	})
-	if snap != nil {
-		l.interruptGroup.Interrupt(l.cfg().interruptExternalConnections)
+	if snap != nil && !scheduleChanged && !settling {
+		l.interruptGroup.Interrupt(settings.interruptExternalConnections)
 	}
 }
 
@@ -632,13 +837,12 @@ func (l *LoadBalance) rebuildSnapshot() {
 // kept within tolerance of previous, or the backups when no primary is
 // healthy. quiet leaves out the per-member score events, for rankings made
 // per connection.
-func (l *LoadBalance) computeCandidates(previous []Candidate, quiet bool) []Candidate {
-	settings := l.cfg()
-	primaryCandidates := l.healthyCandidates(settings, l.primaryTags, l.primaryOutbounds, true, quiet)
+func (l *LoadBalance) computeCandidates(settings *loadBalanceSettings, now time.Time, previous []Candidate, quiet bool) []Candidate {
+	primaryCandidates := l.healthyCandidates(settings, now, l.primaryTags, l.primaryOutbounds, true, quiet)
 	if len(primaryCandidates) > 0 {
 		return selectTopNWithTolerance(primaryCandidates, settings.topNPrimary, settings.tolerance, previous)
 	}
-	return l.healthyCandidates(settings, l.backupTags, l.backupOutbounds, false, quiet)
+	return l.healthyCandidates(settings, now, l.backupTags, l.backupOutbounds, false, quiet)
 }
 
 // liveSnapshot ranks the members again for one connection in session latency
@@ -653,16 +857,36 @@ func (l *LoadBalance) liveSnapshot(published *CandidateSnapshot) *CandidateSnaps
 		previous = published.Candidates
 		generation = published.Generation
 	}
-	candidates := l.computeCandidates(previous, true)
+	candidates := l.computeCandidates(l.cfg(), l.timeNow(), previous, true)
 	if len(candidates) == 0 {
 		return nil
 	}
 	return &CandidateSnapshot{Candidates: candidates, Generation: generation}
 }
 
+// seedInitialSnapshot publishes the unmeasured startup pool: every enabled
+// primary, or every enabled backup when no primary is enabled. It is
+// published again when enable_time changes before the first health result.
 func (l *LoadBalance) seedInitialSnapshot() {
+	l.rebuildMu.Lock()
+	defer l.rebuildMu.Unlock()
+	l.seedLocked(l.cfg(), l.timeNow())
+}
+
+func (l *LoadBalance) seedLocked(settings *loadBalanceSettings, now time.Time) {
+	schedule := settings.schedule
+	key, _, pending := l.scheduleStateDetail(settings, now)
+	// As in rebuildLocked, recorded once the pool is published.
+	defer func() {
+		l.changePending.Store(pending)
+		l.setScheduleKey(key)
+	}()
+	memo := make(map[selectionKey]selection)
 	candidates := make([]Candidate, 0, len(l.primaryTags))
 	for _, tag := range l.primaryTags {
+		if !schedule.enabled(tag, now) || emptyNested(l.primaryOutbounds[tag], memo) {
+			continue
+		}
 		if detour := l.primaryOutbounds[tag]; detour != nil {
 			candidates = append(candidates, Candidate{
 				Tag:       tag,
@@ -673,6 +897,9 @@ func (l *LoadBalance) seedInitialSnapshot() {
 	}
 	if len(candidates) == 0 {
 		for _, tag := range l.backupTags {
+			if !schedule.enabled(tag, now) || emptyNested(l.backupOutbounds[tag], memo) {
+				continue
+			}
 			if detour := l.backupOutbounds[tag]; detour != nil {
 				candidates = append(candidates, Candidate{
 					Tag:      tag,
@@ -681,23 +908,29 @@ func (l *LoadBalance) seedInitialSnapshot() {
 			}
 		}
 	}
-	if len(candidates) == 0 {
-		return
+	previous := l.snapshot.Load()
+	generation := uint64(1)
+	if previous != nil {
+		if previous.Seed && sameCandidateSet(previous.Candidates, candidates) {
+			return
+		}
+		generation = previous.Generation + 1
 	}
 	l.snapshot.Store(&CandidateSnapshot{
 		Candidates: candidates,
-		Generation: 1,
+		Generation: generation,
+		Seed:       true,
 	})
 }
 
-func (l *LoadBalance) healthyCandidates(settings *loadBalanceSettings, tags []string, outbounds map[string]adapter.Outbound, isPrimary bool, quiet bool) []Candidate {
+func (l *LoadBalance) healthyCandidates(settings *loadBalanceSettings, now time.Time, tags []string, outbounds map[string]adapter.Outbound, isPrimary bool, quiet bool) []Candidate {
 	candidates := make([]Candidate, 0, len(tags))
 	for _, tag := range tags {
 		detour := outbounds[tag]
-		if detour == nil {
+		if detour == nil || !settings.schedule.enabled(tag, now) {
 			continue
 		}
-		delay, ok := l.liveMemberDelay(tag, detour)
+		delay, ok := l.liveMemberDelayWith(settings, tag, detour)
 		if !ok || delay == 0 || (settings.timeout > 0 && time.Duration(delay)*time.Millisecond >= settings.timeout) {
 			l.resetWindow(tag)
 			continue
@@ -898,6 +1131,9 @@ func (l *LoadBalance) selectEmptyPoolFallback() (Candidate, error) {
 	if l.cfg().emptyPoolAction == "random" {
 		var candidates []Candidate
 		for _, tag := range l.primaryTags {
+			if !l.memberEnabled(tag) {
+				continue
+			}
 			if detour, ok := l.primaryOutbounds[tag]; ok {
 				candidates = append(candidates, Candidate{
 					Tag:       tag,
@@ -907,6 +1143,9 @@ func (l *LoadBalance) selectEmptyPoolFallback() (Candidate, error) {
 			}
 		}
 		for _, tag := range l.backupTags {
+			if !l.memberEnabled(tag) {
+				continue
+			}
 			if detour, ok := l.backupOutbounds[tag]; ok {
 				candidates = append(candidates, Candidate{
 					Tag:       tag,
@@ -957,7 +1196,13 @@ func (l *LoadBalance) probeInterval() time.Duration {
 // with probeUseCache means the delay is derived now, from a nested group.
 // bypassCache, set for a check requested through the Clash API, probes every
 // plain member, even one measured recently.
+//
+// A periodic check skips a member outside its enable_time, so that probing it
+// does not open connections it would then keep idle.
 func (l *LoadBalance) memberProbe(detour adapter.Outbound, bypassCache bool) (uint16, time.Time, probeAction) {
+	if !bypassCache && !l.memberEnabled(detour.Tag()) {
+		return 0, time.Time{}, probeSkip
+	}
 	switch member := detour.(type) {
 	case *LoadBalance:
 		delay, ok := nestedMinDelay(member, l.history)
@@ -1001,7 +1246,7 @@ func nestedMinDelay(nested *LoadBalance, history *urltest.HistoryStorage) (uint1
 		var min uint16
 		found := false
 		for _, candidate := range snap.Candidates {
-			if candidate.Latency == 0 {
+			if candidate.Latency == 0 || !nested.memberEnabled(candidate.Tag) {
 				continue
 			}
 			if !found || candidate.Latency < min {
@@ -1020,7 +1265,7 @@ func nestedMinDelay(nested *LoadBalance, history *urltest.HistoryStorage) (uint1
 		if detour == nil {
 			detour = nested.backupOutbounds[tag]
 		}
-		if detour == nil {
+		if detour == nil || !nested.memberEnabled(tag) {
 			continue
 		}
 		stored := history.LoadURLTestHistory(nested.realTag(detour))
@@ -1036,6 +1281,12 @@ func nestedMinDelay(nested *LoadBalance, history *urltest.HistoryStorage) (uint1
 }
 
 func (l *LoadBalance) liveMemberDelay(tag string, detour adapter.Outbound) (uint16, bool) {
+	return l.liveMemberDelayWith(l.cfg(), tag, detour)
+}
+
+// liveMemberDelayWith is liveMemberDelay under settings, so that a ranking
+// reads one set of settings throughout.
+func (l *LoadBalance) liveMemberDelayWith(settings *loadBalanceSettings, tag string, detour adapter.Outbound) (uint16, bool) {
 	switch member := detour.(type) {
 	case *LoadBalance:
 		return nestedMinDelay(member, l.history)
@@ -1046,7 +1297,7 @@ func (l *LoadBalance) liveMemberDelay(tag string, detour adapter.Outbound) (uint
 		}
 		return history.Delay, true
 	default:
-		if l.cfg().sessionLatency {
+		if settings.sessionLatency {
 			if delay, ok := liveSessionDelay(realOutbound(l.outbound, detour)); ok {
 				return delay, true
 			}
@@ -1059,12 +1310,29 @@ func (l *LoadBalance) liveMemberDelay(tag string, detour adapter.Outbound) (uint
 	}
 }
 
-func (l *LoadBalance) hasPendingSelfTestingMember() bool {
+// anyMemberMeasured reports whether any member, enabled now or not, has a
+// health result.
+func (l *LoadBalance) anyMemberMeasured() bool {
+	for _, outbounds := range []map[string]adapter.Outbound{l.primaryOutbounds, l.backupOutbounds} {
+		for tag, detour := range outbounds {
+			if detour == nil {
+				continue
+			}
+			if _, ok := l.liveMemberDelay(tag, detour); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (l *LoadBalance) hasPendingSelfTestingMember(settings *loadBalanceSettings, now time.Time) bool {
 	tags := l.primaryTags
 	outbounds := l.primaryOutbounds
 	hasPrimary := false
+	memo := make(map[selectionKey]selection)
 	for _, tag := range tags {
-		if outbounds[tag] != nil {
+		if outbounds[tag] != nil && settings.schedule.enabled(tag, now) && !emptyNested(outbounds[tag], memo) {
 			hasPrimary = true
 			break
 		}
@@ -1075,7 +1343,9 @@ func (l *LoadBalance) hasPendingSelfTestingMember() bool {
 	}
 	for _, tag := range tags {
 		detour := outbounds[tag]
-		if detour == nil {
+		if detour == nil || !settings.schedule.enabled(tag, now) || emptyNested(detour, memo) {
+			// A nested loadbalance its windows emptied is not still
+			// testing itself.
 			continue
 		}
 		switch detour.(type) {

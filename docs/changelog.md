@@ -2,6 +2,16 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.7
+
+* Add [`enable_time`](/configuration/outbound/loadbalance/#enable_time) to `loadbalance`: the daily `HH:MM-HH:MM` windows in which each member takes new connections, read in [`enable_time_zone`](/configuration/outbound/loadbalance/#enable_time_zone).
+  Outside its windows a member leaves the pool, fail-over and TUN flow selection, serves its existing connections to the end, and is skipped by periodic health checks.
+  The group stops referencing it, so it drops its idle connections unless something else still uses it.
+  Pool changes made by the schedule, and by the health check it starts for members brought back, interrupt no connection.
+  Both options can change at runtime through the Clash API
+* AnyTLS outbounds follow [reference state](/configuration/outbound/anytls/#unreferenced-outbounds) like upstream's other outbounds: one that nothing references, such as a `urltest` member not selected, suspends its idle session pool (idle sessions close, a session closes once its last connection ends, `ensure_idle_session` dials nothing) until it is referenced again
+* `docs/schema.json` lists `periodic_probe` of `loadbalance`, which it was missing
+
 #### 1.14.4.6
 
 * Add [runtime options](/configuration/experimental/clash-api/#runtime-options) to the Clash API: `GET` and `PATCH /runtime/outbounds/{name}`, and a batch `PATCH /runtime/outbounds`, read and change the options of a running `loadbalance` (all but its members) or `anytls` outbound (its session options) without restarting.

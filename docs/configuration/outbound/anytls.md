@@ -141,6 +141,17 @@ TLS configuration, see [TLS](/configuration/shared/tls/#outbound).
 
 Every session option above, from `idle_session_check_interval` to `client_metadata`, can be changed while sing-box runs, through the Clash API's [runtime options](/configuration/experimental/clash-api/#runtime-options), which also says when each change takes effect.
 
+### Unreferenced outbounds
+
+Like other outbounds that keep idle connections, an AnyTLS outbound that nothing references drops its idle session pool: its idle sessions close, a session closes once its last connection ends instead of returning to the pool, and `ensure_idle_session` dials nothing.
+Connections carrying traffic are never interrupted, and new connections still work, each on a new session.
+A URL test still times a warmed session: the session its warm-up request used is kept for the next stream, normally the timed request that follows, and closed after it.
+The pool is kept again, and refilled, as soon as something references the outbound.
+
+An outbound is referenced when a route rule, the final outbound, a DNS server, an endpoint, an inbound or a service names it, directly or through groups.
+A `selector` or `urltest` references only its selected member, unless `latency_mode` is `session`; a [`loadbalance`](/configuration/outbound/loadbalance/#enable_time) references the members its `enable_time` enables.
+Each change is logged at info level as `anytls.idle.suspended` or `anytls.idle.resumed`.
+
 ### Session selection
 
 The client measures the end-to-end latency of every session itself, so no server support is needed. A session sends its settings as soon as it is opened and is timed by the server's reply, and every [heartbeat](#heartbeat) adds another sample to a smoothed average.

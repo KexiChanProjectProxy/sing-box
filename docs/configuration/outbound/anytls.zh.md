@@ -141,6 +141,17 @@ TLS 配置, 参阅 [TLS](/zh/configuration/shared/tls/#出站)。
 
 上面从 `idle_session_check_interval` 到 `client_metadata` 的所有会话选项都可以在运行时通过 Clash API 的[运行时选项](/configuration/experimental/clash-api/#runtime-options)修改，各项何时生效也在那里说明。
 
+### 未被引用的出站
+
+与其他保持空闲连接的出站一样，没有任何地方引用的 AnyTLS 出站不维护空闲会话池：空闲会话关闭，会话上最后一个连接结束后直接关闭而不放回池中，`ensure_idle_session` 不再建立会话。
+承载流量的连接不会被中断，新连接也照常可用，每个都在新会话上。
+URL 测试仍测量预热过的会话：预热请求用过的会话留给下一个流（通常是随后计时的请求），之后关闭。
+一旦重新被引用，会话池立即恢复并补足。
+
+出站被引用，是指路由规则、最终出站、DNS 服务器、端点、入站或服务直接或经由分组指向它。
+`selector` 和 `urltest` 只引用当前选中的成员（`latency_mode` 为 `session` 时除外）；[`loadbalance`](/zh/configuration/outbound/loadbalance/#enable_time) 引用其 `enable_time` 当前启用的成员。
+每次变化都会以 info 级别记录 `anytls.idle.suspended` 或 `anytls.idle.resumed`。
+
 ### 会话选择
 
 客户端自行测量每个会话的端到端延迟，无需服务端支持。会话建立后立即发送设置帧，以服务端的回应计时；之后每次 [心跳](#heartbeat) 都会追加一个样本，计入平滑平均值。

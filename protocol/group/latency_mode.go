@@ -57,6 +57,12 @@ func sessionDelay(latency time.Duration) uint16 {
 // back to its URL test result. source names where the value came from.
 func memberLatency(manager adapter.OutboundManager, history *urltest.HistoryStorage, detour adapter.Outbound, sessionMode bool) (delay uint16, source string, ok bool) {
 	target := realOutbound(manager, detour)
+	if _, isLoadBalance := target.(*LoadBalance); isLoadBalance && manager != nil {
+		// A loadbalance that selects no member, as one whose members are
+		// all outside their enable_time windows, has no latency, whatever
+		// a parent stored for it earlier.
+		return 0, "", false
+	}
 	if sessionMode {
 		if delay, loaded := liveSessionDelay(target); loaded {
 			return delay, latencySourceSession, true

@@ -349,9 +349,12 @@ type URLTestGroup struct {
 	dataPathLatency bool
 	memberProbe     func(detour adapter.Outbound, force bool) (uint16, time.Time, probeAction)
 	afterProbe      func(memberTag string, delay uint16, ok bool)
-	access          sync.Mutex
-	updateAccess    sync.Mutex
-	ticker          *time.Ticker
+	// memberEligible, when set, is asked again right before a periodic probe
+	// dials a member, which may wait for a free slot after it was queued.
+	memberEligible func(memberTag string) bool
+	access         sync.Mutex
+	updateAccess   sync.Mutex
+	ticker         *time.Ticker
 	// loopStop stops the loopCheck goroutine of the current ticker.
 	loopStop chan struct{}
 	started  bool
@@ -642,6 +645,37 @@ func (g *URLTestGroup) URLTest(ctx context.Context) (map[string]uint16, error) {
 	return g.runCheck(ctx, g.outbounds, true, true)
 }
 
+// CheckMembers probes outbounds, members of the group, waiting for a running
+// check first for as long as ctx allows, and ranks the group again. Results
+// measured within half an interval are reused. A loadbalance uses it to
+// measure the members an enable_time change brought into play, which its
+// periodic checks may not reach.
+func (g *URLTestGroup) CheckMembers(ctx context.Context, outbounds []adapter.Outbound) {
+	for !g.checkAccess.TryLock() {
+		if g.isClosed() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(checkWaitInterval):
+		}
+	}
+	// Checked once the running check is done, which this one waited for:
+	// periodic probes may have been turned off meanwhile.
+	if g.isClosed() || g.periodicOff() {
+		g.checkAccess.Unlock()
+		return
+	}
+	_, _ = g.runCheck(ctx, outbounds, false, false)
+}
+
+func (g *URLTestGroup) isClosed() bool {
+	g.access.Lock()
+	defer g.access.Unlock()
+	return g.closed
+}
+
 // checkWaitInterval is how often URLTest retries a group whose check is
 // running.
 const checkWaitInterval = 20 * time.Millisecond
@@ -670,13 +704,17 @@ func (g *URLTestGroup) runCheck(ctx context.Context, outbounds []adapter.Outboun
 		concurrency = len(outbounds)
 	}
 	link, interval, _ := g.probeOptions()
-	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, outbounds, link, interval, force, urlTestHooks{
+	hooks := urlTestHooks{
 		dataPathLatency: g.dataPathLatency,
 		memberProbe:     g.memberProbe,
 		afterProbe:      g.afterProbe,
 		concurrency:     concurrency,
 		bypassCache:     onDemand,
-	})
+	}
+	if !onDemand {
+		hooks.eligible = g.memberEligible
+	}
+	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, outbounds, link, interval, force, hooks)
 	g.performUpdateCheck()
 	if g.updateCallback != nil {
 		g.updateCallback()
@@ -699,6 +737,8 @@ type urlTestHooks struct {
 	concurrency int
 	// bypassCache makes memberProbe probe a member measured recently.
 	bypassCache bool
+	// eligible, when set, skips a queued probe of a member it rejects.
+	eligible func(memberTag string) bool
 }
 
 type urlTestBatch struct {
@@ -783,7 +823,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval 
 			if !loaded {
 				continue
 			}
-			b.testOutbound(tag, target, link, interval, force)
+			b.testOutboundVia(tag, detour, target, link, interval, force)
 			continue
 		}
 		switch nested := detour.(type) {
@@ -827,6 +867,14 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, link string, interval 
 // testOutbound probes target and reports the result under tag. History is
 // keyed by the outbound actually probed.
 func (b *urlTestBatch) testOutbound(tag string, target adapter.Outbound, link string, interval time.Duration, force bool) {
+	b.testOutboundVia(tag, nil, target, link, interval, force)
+}
+
+// testOutboundVia is testOutbound for a target resolved through via, a member
+// that routes through it. A probe that waited for its turn is dropped when via
+// no longer routes through target, as when a nested loadbalance's member left
+// its enable_time window meanwhile.
+func (b *urlTestBatch) testOutboundVia(tag string, via adapter.Outbound, target adapter.Outbound, link string, interval time.Duration, force bool) {
 	targetTag := target.Tag()
 	if b.checked[targetTag] {
 		return
@@ -838,6 +886,12 @@ func (b *urlTestBatch) testOutbound(tag string, target adapter.Outbound, link st
 	b.checked[tag] = true
 	b.checked[targetTag] = true
 	b.batch.Go(targetTag, func() (any, error) {
+		if b.hooks.eligible != nil && !b.hooks.eligible(tag) {
+			return nil, nil
+		}
+		if via != nil && b.hooks.eligible != nil && RealTag(via, N.NetworkTCP) != targetTag {
+			return nil, nil
+		}
 		testCtx, cancel := context.WithTimeout(b.ctx, C.TCPTimeout)
 		defer cancel()
 		testChan := make(chan urlTestResult, 1)

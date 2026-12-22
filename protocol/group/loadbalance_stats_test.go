@@ -449,7 +449,7 @@ func TestLoadBalanceLatencyStatsConcurrent(t *testing.T) {
 func TestHealthyCandidatesNeverEmitsZeroLatency(t *testing.T) {
 	t.Parallel()
 	lb := newHealthFixture(t, map[string]uint16{"a": 0, "b": 120, "c": 0, "d": 30})
-	got := lb.healthyCandidates(lb.cfg(), lb.primaryTags, lb.primaryOutbounds, true, false)
+	got := lb.healthyCandidates(lb.cfg(), time.Now(), lb.primaryTags, lb.primaryOutbounds, true, false)
 	require.Len(t, got, 2)
 	for _, candidate := range got {
 		require.NotZero(t, candidate.Latency)
@@ -471,7 +471,7 @@ func TestDefaultSorterMatchesLatencyRankingProperty(t *testing.T) {
 			delays[string(rune('a'+i))] = uint16(random.Intn(4)*random.Intn(65535) + 1)
 		}
 		lb := newHealthFixture(t, delays)
-		got := lb.healthyCandidates(lb.cfg(), lb.primaryTags, lb.primaryOutbounds, true, false)
+		got := lb.healthyCandidates(lb.cfg(), time.Now(), lb.primaryTags, lb.primaryOutbounds, true, false)
 
 		want := make([]Candidate, len(got))
 		copy(want, got)

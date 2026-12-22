@@ -51,16 +51,16 @@ func TestLoadBalanceLatencyOffsetShiftsRanking(t *testing.T) {
 	lb := newHealthFixture(t, map[string]uint16{"a": 50, "b": 80})
 	lb.testSettings().topNPrimary = 1
 
-	candidates := lb.computeCandidates(nil, true)
+	candidates := lb.computeCandidates(lb.cfg(), time.Now(), nil, true)
 	require.Equal(t, "a", candidates[0].Tag)
 
 	lb.testSettings().latencyOffset = map[string]int32{"a": 40}
-	candidates = lb.computeCandidates(nil, true)
+	candidates = lb.computeCandidates(lb.cfg(), time.Now(), nil, true)
 	require.Len(t, candidates, 1)
 	require.Equal(t, "b", candidates[0].Tag, "a ranks as 90ms against b's 80ms")
 
 	lb.testSettings().latencyOffset = map[string]int32{"b": -40}
-	candidates = lb.computeCandidates(nil, true)
+	candidates = lb.computeCandidates(lb.cfg(), time.Now(), nil, true)
 	require.Equal(t, "b", candidates[0].Tag, "b ranks as 40ms against a's 50ms")
 	require.Equal(t, uint16(80), candidates[0].Latency, "the measured latency is not shifted")
 	require.Equal(t, float64(40), candidates[0].Score)
@@ -72,7 +72,7 @@ func TestLoadBalanceLatencyOffsetBelowZero(t *testing.T) {
 	lb := newHealthFixture(t, map[string]uint16{"a": 10, "b": 30})
 	lb.testSettings().topNPrimary = 1
 	lb.testSettings().latencyOffset = map[string]int32{"b": -1000}
-	candidates := lb.computeCandidates(nil, true)
+	candidates := lb.computeCandidates(lb.cfg(), time.Now(), nil, true)
 	require.Equal(t, "b", candidates[0].Tag)
 	require.Equal(t, float64(-970), candidates[0].Score)
 }
@@ -84,7 +84,7 @@ func TestLoadBalanceLatencyOffsetDoesNotAffectHealth(t *testing.T) {
 	lb := newHealthFixture(t, map[string]uint16{"a": 50, "slow": 2000})
 	lb.testSettings().timeout = time.Second
 	lb.testSettings().latencyOffset = map[string]int32{"slow": -1900}
-	candidates := lb.computeCandidates(nil, true)
+	candidates := lb.computeCandidates(lb.cfg(), time.Now(), nil, true)
 	require.Len(t, candidates, 1)
 	require.Equal(t, "a", candidates[0].Tag)
 }
@@ -97,15 +97,15 @@ func TestLoadBalanceLatencyOffsetWithTolerance(t *testing.T) {
 	lb.testSettings().topNPrimary = 1
 	lb.testSettings().tolerance = 10
 	lb.testSettings().latencyOffset = map[string]int32{"a": -20}
-	previous := lb.computeCandidates(nil, true)
+	previous := lb.computeCandidates(lb.cfg(), time.Now(), nil, true)
 	require.Equal(t, "a", previous[0].Tag, "a ranks as 30ms")
 
 	lb.testSettings().latencyOffset = map[string]int32{"a": -5}
-	candidates := lb.computeCandidates(previous, true)
+	candidates := lb.computeCandidates(lb.cfg(), time.Now(), previous, true)
 	require.Equal(t, "a", candidates[0].Tag, "45 against 45 keeps the incumbent")
 
 	lb.testSettings().latencyOffset = map[string]int32{"a": 10}
-	candidates = lb.computeCandidates(previous, true)
+	candidates = lb.computeCandidates(lb.cfg(), time.Now(), previous, true)
 	require.Equal(t, "b", candidates[0].Tag, "60 against 45 is beyond the tolerance")
 }
 

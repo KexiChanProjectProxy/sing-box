@@ -45,6 +45,8 @@ type loadBalanceSettings struct {
 	// latencyOffset is the configured latency_offset, keyed by member tag.
 	latencyOffset map[string]int32
 	periodicProbe string
+	// schedule is the parsed enable_time, nil when no member has one.
+	schedule *memberSchedule
 }
 
 // zeroLoadBalanceSettings stands in for a group built without settings, as
@@ -79,6 +81,10 @@ func newLoadBalanceSettings(options option.LoadBalanceOutboundOptions) (*loadBal
 	if err != nil {
 		return nil, err
 	}
+	schedule, err := newMemberSchedule(options)
+	if err != nil {
+		return nil, err
+	}
 	settings := &loadBalanceSettings{
 		url:                          options.URL,
 		interval:                     interval,
@@ -95,6 +101,7 @@ func newLoadBalanceSettings(options option.LoadBalanceOutboundOptions) (*loadBal
 		sessionLatency:               options.LatencyMode == option.LatencyModeSession,
 		latencyOffset:                options.LatencyOffset,
 		periodicProbe:                options.PeriodicProbe,
+		schedule:                     schedule,
 	}
 	if settings.timeout == 0 {
 		settings.timeout = C.TCPTimeout
@@ -145,6 +152,9 @@ func newLoadBalanceSettings(options option.LoadBalanceOutboundOptions) (*loadBal
 	}
 	effective.LatencyOffset = maps.Clone(options.LatencyOffset)
 	effective.PeriodicProbe = settings.periodicProbe
+	if effective.EnableTimeZone == "" {
+		effective.EnableTimeZone = "Local"
+	}
 	settings.options = effective
 	return settings, nil
 }
@@ -189,7 +199,10 @@ func (l *LoadBalance) PrepareRuntimeOptions(patch map[string]json.RawMessage) (f
 // latency_offset; when its members change, existing connections are
 // interrupted as interrupt_exist_connections says, as after a health check.
 // The probe options (url, interval, idle_timeout, periodic_probe) apply from
-// the next health check round; see URLTestGroup.SetProbeOptions.
+// the next health check round; see URLTestGroup.SetProbeOptions. enable_time
+// and enable_time_zone apply at once, as at a window boundary: the pool
+// follows them without interrupting connections, and members' idle
+// connections are suspended or resumed.
 func (l *LoadBalance) applySettings(settings *loadBalanceSettings) {
 	l.settingsAccess.Lock()
 	defer l.settingsAccess.Unlock()
@@ -210,10 +223,10 @@ func (l *LoadBalance) applySettings(settings *loadBalanceSettings) {
 	}
 	_ = l.group.SetProbeOptions(settings.url, settings.interval, settings.idleTimeout, settings.periodicProbe)
 	// Before the first health result the pool is the unmeasured startup
-	// seed, which ranking would empty; the first check replaces it.
-	if !snapshotAllZeroLatency(l.snapshot.Load()) {
-		l.rebuildSnapshot()
-	}
+	// seed, which ranking would empty, so it is seeded again; the first check
+	// replaces it.
+	l.reconcileSchedule(true)
+	l.wakeSchedule()
 }
 
 // poolOutbounds returns the members of the current candidate pool, which a

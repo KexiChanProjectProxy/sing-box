@@ -38,7 +38,9 @@
   "override_ip": "",
   "latency_mode": "url_test",
   "latency_offset": {},
-  "periodic_probe": "all"
+  "periodic_probe": "all",
+  "enable_time": {},
+  "enable_time_zone": ""
 }
 ```
 
@@ -371,11 +373,72 @@ A health check requested through the Clash API (`GET /group/{tag}/delay`) always
 
 With `pool`, members outside the pool, backups included, are measured only by a check requested through the Clash API, or once the pool is empty, when the next check probes every member.
 
+#### enable_time
+
+==Optional==
+
+The daily time windows in which a member takes new connections, as a map of member tag to a list of `HH:MM-HH:MM` ranges.
+
+```json
+{
+  "primary_outbounds": ["hk-1", "jp-1"],
+  "enable_time": {
+    "hk-1": ["08:00-12:00", "22:00-02:00"]
+  },
+  "enable_time_zone": "Asia/Shanghai"
+}
+```
+
+A range includes its start and excludes its end.
+An end before the start wraps past midnight, so `22:00-02:00` runs from 22:00 to 02:00 the next morning, and `24:00` is accepted as an end.
+A range whose start and end are the same is rejected; to enable a member all day, leave it out.
+Keys must be tags from `primary_outbounds` or `backup_outbounds`; members without a key are always enabled.
+
+Outside its windows a member:
+
+* takes no new connection: it leaves the candidate pool, connection [fail-over](#connection-fail-over) skips it, even mid-way through a connection's attempts, and so does `empty_pool_action` `random`.
+  The group's selection for TUN flows and in the Clash API (`now`) skips it too, and with every member disabled there is none.
+  When every primary is outside its windows the healthy backups take over, as when no primary is healthy;
+* serves its existing connections to the end;
+* is not probed by the periodic health checks, so that probes open no connection.
+  A check requested through the Clash API still probes it.
+  A member that is itself a `urltest` or `loadbalance` runs its own health checks, which stop once nothing used it for its `idle_timeout`;
+* keeps no idle connection, unless something else still uses it.
+  The group stops referencing it, and outbounds nothing references drop their idle connections, as upstream sing-box does for unreferenced outbounds: an [`anytls`](/configuration/outbound/anytls/#unreferenced-outbounds) member closes its idle sessions, closes each session once its last connection ends, and dials nothing for `ensure_idle_session`; multiplexed and QUIC based members close their idle connections the same way.
+  This reaches through nested groups, and a member that a route, a `selector`, another group or anything else still references keeps its idle connections.
+  `noisy-shuttle`, `firefox-vpn`, `cloudflare-warp`, `naive`, `tor` and the standard gRPC transport (`with_grpc`) have no idle connection management and keep their sessions or tunnels open regardless.
+
+A pool change made by `enable_time`, in this group or in a nested `loadbalance`, interrupts no connection, whatever [`interrupt_exist_connections`](#interrupt_exist_connections) says.
+Neither do the pool changes that follow from the health check described below, until it has finished.
+A later pool change for another reason, such as a member failing a health check, interrupts connections as `interrupt_exist_connections` says, those still served by a disabled member included; leave it `false`, the default, so that they run to the end.
+Internal connections, such as DNS queries routed through the group, are interrupted by such a change either way, as before.
+A `urltest` or `selector` above this group follows its own rules: a `urltest` with `interrupt_exist_connections` that switches away from this group because its windows left it empty interrupts as for any other switch.
+
+When a member's state changes, the group health checks at once the members whose window opened, whose stored delay may be old, and the enabled members missing from the pool, such as backups taking over from disabled primaries.
+This also happens with `periodic_probe` `pool`, and while nothing has used the group for its `idle_timeout`, but not with `off`.
+A member enabled again first joins the pool on its last health result, if it has one, and its idle connections are kept again.
+At startup the pool holds only enabled members, and the startup health check measures them; a member disabled at startup is logged, but is not a change and starts no check.
+Without `enable_time` the group runs no schedule of its own; a group with nested groups checks theirs once a minute, so a parent stops picking a nested `loadbalance` emptied by its windows within a minute, falling over to another member meanwhile.
+An anytls member with `ensure_idle_session` that is disabled at startup can dial idle sessions while sing-box is still starting, until the outbounds are first found unreferenced.
+
+Windows are applied at their boundaries to the second, and the wall clock is checked at least once a minute, so a clock change is caught within a minute.
+Every change of a member's state is logged at info level as `loadbalance.enable_time.disabled` or `loadbalance.enable_time.enabled`.
+
+#### enable_time_zone
+
+==Optional==
+
+The time zone `enable_time` is read in: an IANA name such as `Asia/Shanghai` or `UTC`, or a fixed offset such as `+08:00`.
+Empty or `Local` uses the local time zone of the machine sing-box runs on, and the Clash API reports it as `Local`.
+
+An IANA name needs the system's time zone database, which Windows and minimal containers may lack; a fixed offset needs none, but does not follow daylight saving time.
+
 #### interrupt_exist_connections
 
 ==Optional==
 
 Interrupt existing connections when the healthy candidate **set** changes (membership), not when a later connection hashes to a different member of the same set.
+A change made by [`enable_time`](#enable_time), or by the health check that follows it, never interrupts.
 
 Only inbound connections are affected by this setting, internal connections will always be interrupted.
 
@@ -397,7 +460,7 @@ See [Dial Fields](/configuration/shared/dial/#override_ip).
 
 ### Startup Behavior
 
-The outbound starts immediately and seeds the candidate pool with all primary outbounds. A background health check then replaces that seed with the healthy top-N set. Nested `loadbalance` / `urltest` members that have not produced a delay yet keep the seed. `empty_pool_action` applies only after health results exist and no candidate remains healthy. Leaf members that fail HTTP still empty the pool, but with the default `error` action a connection still [fails over](#connection-fail-over) through every configured member before it fails.
+The outbound starts immediately and seeds the candidate pool with all primary outbounds that [`enable_time`](#enable_time) enables, or the enabled backups when it enables no primary. A background health check then replaces that seed with the healthy top-N set. Nested `loadbalance` / `urltest` members that have not produced a delay yet keep the seed. `empty_pool_action` applies only after health results exist and no candidate remains healthy. Leaf members that fail HTTP still empty the pool, but with the default `error` action a connection still [fails over](#connection-fail-over) through every configured member before it fails.
 
 ### Health Check
 

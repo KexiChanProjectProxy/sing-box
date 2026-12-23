@@ -6215,6 +6215,9 @@
             "non_tls_handler": {
               "type": "string",
               "x-tag-reference": "inbound"
+            },
+            "accept_forwarded_source": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -11644,6 +11647,9 @@
             },
             "close_after_lifetime": {
               "$ref": "#/$defs/Duration"
+            },
+            "forward_source": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -16701,6 +16707,9 @@
                 "wrong-md5",
                 "wrong-timestamp"
               ]
+            },
+            "trust_forwarded_source": {
+              "type": "boolean"
             }
           }
         },
@@ -16761,6 +16770,9 @@
                 "wrong-md5",
                 "wrong-timestamp"
               ]
+            },
+            "trust_forwarded_source": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -16828,6 +16840,9 @@
                 "wrong-md5",
                 "wrong-timestamp"
               ]
+            },
+            "trust_forwarded_source": {
+              "type": "boolean"
             }
           },
           "required": [

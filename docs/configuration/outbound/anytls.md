@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "Changes in sing-box 1.14.4.8"
+
+    :material-plus: [forward_source](#forward_source)
+
 !!! question "Since sing-box 1.12.0"
 
 ### Structure
@@ -27,6 +31,7 @@ icon: material/new-box
 	"close_after_idle": "",
 	"close_after_lifetime": "",
 	"client_metadata": "",
+  "forward_source": false,
   "tls": {},
 
   ... // Dial Fields
@@ -130,6 +135,17 @@ Unlike `max_connection_lifetime`, it ignores `min_idle_session_for_age`.
 !!! question "Since sing-box 1.13.16"
 
 Check [AnyTLS client metadata](/manual/misc/anytls-client-metadata/).
+
+#### forward_source
+
+!!! question "Since sing-box 1.14.4.8"
+
+Send each connection's source address to the server, for an outbound that relays other people's connections, such as a relay node.
+It is only sent to a server that offers to take it with [accept_forwarded_source](/configuration/inbound/anytls/#accept_forwarded_source); other servers work as before.
+
+The address sent is the forwarded source a rule trusted, when the connection came through another relay, and the connection's own source otherwise. Only IP addresses are sent.
+
+The first connection on a new session waits for the server's session settings, usually one round trip, before sending its destination, for at most 3 seconds; past that it goes on without its source.
 
 #### tls
 

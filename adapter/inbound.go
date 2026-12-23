@@ -54,6 +54,13 @@ type InboundContext struct {
 	User        string
 	Outbound    string
 
+	// ForwardedSource is the address a relaying client says the connection
+	// came from, as an AnyTLS inbound received it. The client claims it, so
+	// rules match Source and nothing uses it until a route-options rule sets
+	// ForwardedSourceTrusted, see TrustedForwardedSource.
+	ForwardedSource        M.Socksaddr
+	ForwardedSourceTrusted bool
+
 	// power report
 
 	RouteRule     string
@@ -118,6 +125,24 @@ type InboundContext struct {
 	MatchedRuleSetTag            string
 	DeferredIPCIDRMatchGroups    uint8
 	IgnoreDestinationIPCIDRMatch bool
+}
+
+// TrustedForwardedSource is ForwardedSource when a rule trusted it, and an
+// invalid address otherwise.
+func (c *InboundContext) TrustedForwardedSource() M.Socksaddr {
+	if c.ForwardedSourceTrusted && c.ForwardedSource.IsValid() {
+		return c.ForwardedSource
+	}
+	return M.Socksaddr{}
+}
+
+// ClientSource is the address the connection's client is at: the trusted
+// forwarded source when there is one, and Source otherwise.
+func (c *InboundContext) ClientSource() M.Socksaddr {
+	if source := c.TrustedForwardedSource(); source.IsValid() {
+		return source
+	}
+	return c.Source
 }
 
 func (c *InboundContext) ResetRuleCache() {

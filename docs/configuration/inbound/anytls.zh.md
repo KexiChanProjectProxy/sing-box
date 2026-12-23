@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "sing-box 1.14.4.8 中的更改"
+
+    :material-plus: [accept_forwarded_source](#accept_forwarded_source)
+
 !!! quote "sing-box 1.14.4.3 中的更改"
 
     :material-plus: [non_tls_handler](#non_tls_handler)
@@ -49,7 +53,8 @@ icon: material/new-box
     "cooldown": "60s",
     "max_concurrent": 4
   },
-  "non_tls_handler": ""
+  "non_tls_handler": "",
+  "accept_forwarded_source": false
 }
 ```
 
@@ -256,3 +261,15 @@ Shadowsocks 入站仍然负责 UDP。
 此入站同时运行的最多探测数。超出的请求被以繁忙拒绝。
 
 默认使用 `4`。
+
+#### accept_forwarded_source
+
+!!! question "自 sing-box 1.14.4.8 起"
+
+允许客户端随每个连接发送该连接在客户端一侧的来源地址，供转发他人连接的客户端使用，例如设置了 [forward_source](/zh/configuration/outbound/anytls/#forward_source) 的 AnyTLS 出站。
+
+客户端可以发送任意地址，因此此选项不会信任它。
+该地址保存为连接的转发来源，只有带 `trust_forwarded_source` 的 [`route-options`](/zh/configuration/route/rule_action/#trust_forwarded_source) 规则才会让连接使用它。
+`source_ip_cidr` 等规则始终匹配连接到此入站的地址。
+
+服务器在认证后的会话设置中提供此功能，因此其他 AnyTLS 客户端不受影响，未收到该提供的客户端也没有任何变化。

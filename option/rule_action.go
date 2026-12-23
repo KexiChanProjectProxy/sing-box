@@ -186,6 +186,8 @@ type RawRouteOptionsActionOptions struct {
 	TLSRecordFragment        bool               `json:"tls_record_fragment,omitempty"`
 	TLSSpoof                 string             `json:"tls_spoof,omitempty"`
 	TLSSpoofMethod           string             `json:"tls_spoof_method,omitempty" enum:"wrong-sequence,wrong-checksum,wrong-ack,wrong-md5,wrong-timestamp"`
+
+	TrustForwardedSource bool `json:"trust_forwarded_source,omitempty"`
 }
 
 type RouteOptionsActionOptions RawRouteOptionsActionOptions

@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "Changes in sing-box 1.14.4.8"
+
+    :material-plus: [trust_forwarded_source](#trust_forwarded_source)
+
 !!! quote "Changes in sing-box 1.13.0"
 
     :material-plus: [bypass](#bypass)  
@@ -153,7 +157,8 @@ Not available when `method` is set to drop.
   "tls_fragment_fallback_delay": "",
   "tls_record_fragment": "",
   "tls_spoof": "",
-  "tls_spoof_method": ""
+  "tls_spoof_method": "",
+  "trust_forwarded_source": false
 }
 ```
 
@@ -273,6 +278,17 @@ and required privileges.
 How the forged segment is rejected by the real server. See outbound TLS
 [`spoof_method`](/configuration/shared/tls/#spoof_method) for the full table
 of accepted values and platform notes.
+
+#### trust_forwarded_source
+
+!!! question "Since sing-box 1.14.4.8"
+
+Trust the source address a relaying client sent for the connection, which an AnyTLS inbound with [accept_forwarded_source](/configuration/inbound/anytls/#accept_forwarded_source) received.
+
+A client can send any address, so only use this for connections from your own relays, for example by matching `inbound` and `auth_user`.
+Rules always match the connection's own source, and trusting does not change that: the trusted address is recorded in the connection log and as `forwarded_ip` in [ClickHouse](/configuration/service/clickhouse/), and sent on to the next hop by an AnyTLS outbound with [forward_source](/configuration/outbound/anytls/#forward_source).
+
+Connections without a forwarded source are unaffected.
 
 ### sniff
 

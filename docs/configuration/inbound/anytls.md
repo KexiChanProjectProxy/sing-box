@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "Changes in sing-box 1.14.4.8"
+
+    :material-plus: [accept_forwarded_source](#accept_forwarded_source)
+
 !!! quote "Changes in sing-box 1.14.4.3"
 
     :material-plus: [non_tls_handler](#non_tls_handler)
@@ -49,7 +53,8 @@ icon: material/new-box
     "cooldown": "60s",
     "max_concurrent": 4
   },
-  "non_tls_handler": ""
+  "non_tls_handler": "",
+  "accept_forwarded_source": false
 }
 ```
 
@@ -255,3 +260,15 @@ How long a user waits between two probes in the same direction, across all of th
 The most probes running at once across this inbound. Others are refused as busy.
 
 `4` is used by default.
+
+#### accept_forwarded_source
+
+!!! question "Since sing-box 1.14.4.8"
+
+Offer clients to send, with each connection, the address it came from on their side, for clients that relay other people's connections, such as an AnyTLS outbound with [forward_source](/configuration/outbound/anytls/#forward_source).
+
+A client can send any address, so this does not trust it.
+The address is kept as the connection's forwarded source, which only a [`route-options`](/configuration/route/rule_action/#trust_forwarded_source) rule with `trust_forwarded_source` makes the connection use.
+Rules, such as `source_ip_cidr`, always match the address of the connection to this inbound.
+
+The server offers this in its session settings after authentication, so other AnyTLS clients are unaffected, and nothing changes for those that do not see the offer.

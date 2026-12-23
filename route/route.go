@@ -826,6 +826,13 @@ match:
 				metadata.TLSSpoof = routeOptions.TLSSpoof
 				metadata.TLSSpoofMethod = routeOptions.TLSSpoofMethod
 			}
+			if routeOptions.TrustForwardedSource && metadata.ForwardedSource.IsValid() && !metadata.ForwardedSourceTrusted {
+				metadata.ForwardedSourceTrusted = true
+				r.logger.DebugEventContext(ctx, "route.forwarded_source", "trusted forwarded source",
+					log.Addr("source", metadata.Source),
+					log.Addr("forwarded_source", metadata.ForwardedSource),
+				)
+			}
 		}
 		switch action := currentRule.Action().(type) {
 		case *R.RuleActionSniff:

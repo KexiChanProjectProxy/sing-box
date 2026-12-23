@@ -25,7 +25,7 @@ const (
 	pushTimeout        = 10 * time.Second
 )
 
-const insertColumns = "node, id, start, end, duration_ms, action, network, protocol, user, source_ip, source_port, source_mac, destination_domain, destination_ip, destination_port, inbound, inbound_type, outbound, outbound_type, chain, rule, upload, download, close, process"
+const insertColumns = "node, id, start, end, duration_ms, action, network, protocol, user, source_ip, source_port, source_mac, destination_domain, destination_ip, destination_port, inbound, inbound_type, outbound, outbound_type, chain, rule, upload, download, close, process, forwarded_ip, forwarded_port"
 
 var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 

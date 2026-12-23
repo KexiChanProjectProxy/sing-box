@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "sing-box 1.14.4.8 中的更改"
+
+    :material-plus: [trust_forwarded_source](#trust_forwarded_source)
+
 !!! quote "sing-box 1.13.0 中的更改"
 
     :material-plus: [bypass](#bypass)  
@@ -146,7 +150,8 @@ icon: material/new-box
   "tls_fragment_fallback_delay": "",
   "tls_record_fragment": false,
   "tls_spoof": "",
-  "tls_spoof_method": ""
+  "tls_spoof_method": "",
+  "trust_forwarded_source": false
 }
 ```
 
@@ -263,6 +268,17 @@ UDP 连接超时时间。
 
 控制伪造报文被真实服务器拒绝的方式。完整取值表与平台说明参阅出站 TLS
 [`spoof_method`](/zh/configuration/shared/tls/#spoof_method)。
+
+#### trust_forwarded_source
+
+!!! question "自 sing-box 1.14.4.8 起"
+
+信任中转客户端为连接发送的来源地址，即启用了 [accept_forwarded_source](/zh/configuration/inbound/anytls/#accept_forwarded_source) 的 AnyTLS 入站收到的地址。
+
+客户端可以发送任意地址，因此只应对来自自己中转节点的连接使用此选项，例如用 `inbound` 和 `auth_user` 匹配。
+规则始终匹配连接本身的来源地址，信任不改变这一点：被信任的地址会记录在连接日志和 [ClickHouse](/zh/configuration/service/clickhouse/) 的 `forwarded_ip` 中，并由设置了 [forward_source](/zh/configuration/outbound/anytls/#forward_source) 的 AnyTLS 出站发往下一跳。
+
+没有转发来源的连接不受影响。
 
 ### sniff
 

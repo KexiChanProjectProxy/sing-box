@@ -129,10 +129,21 @@ CREATE TABLE logs.sessions
     upload              Int64,
     download            Int64,
     close               LowCardinality(String),
-    process             String
+    process             String,
+    forwarded_ip        String,
+    forwarded_port      UInt16
 )
 ENGINE = MergeTree
 ORDER BY (node, start, id)
+```
+
+`forwarded_ip` 和 `forwarded_port` 是中转客户端为连接发送、且被 [`trust_forwarded_source`](/zh/configuration/route/rule_action/#trust_forwarded_source) 规则信任的来源地址，否则为空；`source_ip` 始终是连接本身的来源地址。
+1.14.4.8 之前创建的表需要先添加这两列，否则写入会失败：
+
+```sql
+ALTER TABLE logs.sessions
+    ADD COLUMN IF NOT EXISTS forwarded_ip String,
+    ADD COLUMN IF NOT EXISTS forwarded_port UInt16;
 ```
 
 `action` 为 `allow` 或 `reject`。`close` 在能判断时为 `fin`、`rst`、`timeout`、`reject` 或 `drop`。失败记 `clickhouse.push_failed`。队列满记 `clickhouse.dropped`。

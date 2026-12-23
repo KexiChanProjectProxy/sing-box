@@ -17,6 +17,8 @@ func appendAddr(fields []log.Field, key string, addr M.Socksaddr) []log.Field {
 
 func inboundConnectionFields(metadata InboundContext) []log.Field {
 	fields := appendAddr(nil, "source", metadata.Source)
+	// Untrusted until a rule trusts it, which happens after this log.
+	fields = appendAddr(fields, "forwarded_source", metadata.ForwardedSource)
 	fields = appendAddr(fields, "destination", metadata.Destination)
 	fields = append(fields, log.OptionalString("user", metadata.User)...)
 	if metadata.Network != "" {

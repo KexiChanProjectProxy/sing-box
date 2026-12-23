@@ -41,6 +41,8 @@ type Outbound struct {
 	client        *anytls.Client
 	uotClient     *uot.Client
 	logger        log.StructuredLogger
+	// forwardSource sends each connection's source to the server.
+	forwardSource bool
 
 	stats                 *transportstats.Collector
 	conns                 connTracker
@@ -65,6 +67,8 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.Structur
 		server:  options.ServerOptions.Build(),
 		logger:  logger,
 		stats:   transportstats.NewCollector(),
+
+		forwardSource: options.ForwardSource,
 	}
 	if options.TLS == nil || !options.TLS.Enabled {
 		return nil, C.ErrTLSRequired
@@ -134,7 +138,7 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	h.applyIdleSuspend()
 	scope.Add(h.closeClient)
 	h.uotClient = &uot.Client{
-		Dialer:  anytlsDialer(client.CreateProxy),
+		Dialer:  anytlsDialer(h.createProxy),
 		Version: uot.Version,
 	}
 	return nil
@@ -148,6 +152,20 @@ func (d anytlsDialer) DialContext(ctx context.Context, network string, destinati
 
 func (d anytlsDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 	return nil, os.ErrInvalid
+}
+
+// createProxy opens a stream to destination, telling the server where the
+// connection came from when forward_source is set: the source a rule trusted
+// when the connection came through another relay, and its own source
+// otherwise.
+func (h *Outbound) createProxy(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
+	var source M.Socksaddr
+	if h.forwardSource {
+		if metadata := adapter.ContextFrom(ctx); metadata != nil {
+			source = metadata.ClientSource()
+		}
+	}
+	return h.client.CreateProxyFrom(ctx, source, destination)
 }
 
 func (h *Outbound) dialOut(ctx context.Context) (net.Conn, error) {
@@ -188,7 +206,7 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 			// it, which a suspended pool must keep for it.
 			ctx = anytls.ContextWithKeepSession(ctx)
 		}
-		return h.client.CreateProxy(ctx, destination)
+		return h.createProxy(ctx, destination)
 	case N.NetworkUDP:
 		adapter.LogOutboundPacket(h.logger, ctx, destination)
 		return h.uotClient.DialContext(ctx, network, destination)

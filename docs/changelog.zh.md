@@ -2,6 +2,14 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.8
+
+* AnyTLS 中转可以传递每个连接的来源地址。
+  设置了 [`forward_source`](/zh/configuration/outbound/anytls/#forward_source) 的出站把它发给入站设置了 [`accept_forwarded_source`](/zh/configuration/inbound/anytls/#accept_forwarded_source) 的服务器，由带 `trust_forwarded_source` 的 [`route-options`](/zh/configuration/route/rule_action/#trust_forwarded_source) 规则决定服务器是否信任它。
+  规则仍然匹配连接本身的来源地址。被信任的地址会写入日志、由下一个中转继续发送，并写入 ClickHouse 新增的 [`forwarded_ip` 和 `forwarded_port`](/zh/configuration/service/clickhouse/#表) 列，已有的表需要在升级前添加这两列。
+  该地址在认证后的会话内传输，且只发给提供此功能的服务器，因此其他 AnyTLS 客户端和服务器不受影响
+* 更新 sing-anytls 到 v0.0.14-kexi.16
+
 #### 1.14.4.7
 
 * `loadbalance` 新增 [`enable_time`](/zh/configuration/outbound/loadbalance/#enable_time)：为每个成员设置每天接收新连接的 `HH:MM-HH:MM` 时间段，按 [`enable_time_zone`](/zh/configuration/outbound/loadbalance/#enable_time_zone) 解释。

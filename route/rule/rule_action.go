@@ -40,6 +40,7 @@ func newRuleActionRouteOptions(options option.RawRouteOptionsActionOptions) (Rul
 		TLSRecordFragment:         options.TLSRecordFragment,
 		TLSSpoof:                  spoof,
 		TLSSpoofMethod:            spoofMethod,
+		TrustForwardedSource:      options.TrustForwardedSource,
 	}, nil
 }
 
@@ -225,6 +226,7 @@ type RuleActionRouteOptions struct {
 	TLSRecordFragment         bool
 	TLSSpoof                  string
 	TLSSpoofMethod            tlsspoof.Method
+	TrustForwardedSource      bool
 }
 
 func (r *RuleActionRouteOptions) Type() string {
@@ -276,6 +278,9 @@ func (r *RuleActionRouteOptions) Descriptions() []string {
 	if r.TLSSpoof != "" {
 		descriptions = append(descriptions, F.ToString("tls-spoof=", r.TLSSpoof))
 		descriptions = append(descriptions, F.ToString("tls-spoof-method=", r.TLSSpoofMethod.String()))
+	}
+	if r.TrustForwardedSource {
+		descriptions = append(descriptions, "trust-forwarded-source")
 	}
 	return descriptions
 }

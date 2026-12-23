@@ -2,6 +2,14 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.8
+
+* AnyTLS relays can pass on the address each connection came from.
+  An outbound with [`forward_source`](/configuration/outbound/anytls/#forward_source) sends it to a server whose inbound sets [`accept_forwarded_source`](/configuration/inbound/anytls/#accept_forwarded_source), and a [`route-options`](/configuration/route/rule_action/#trust_forwarded_source) rule with `trust_forwarded_source` decides whether the server believes it.
+  Rules keep matching the connection's own source. A trusted address is logged, sent on by the next relay, and written to the new ClickHouse columns [`forwarded_ip` and `forwarded_port`](/configuration/service/clickhouse/#table), which an existing table must add before upgrading.
+  The address travels inside the session after authentication and only to a server that offered to take it, so other AnyTLS clients and servers are unaffected
+* Update sing-anytls to v0.0.14-kexi.16
+
 #### 1.14.4.7
 
 * Add [`enable_time`](/configuration/outbound/loadbalance/#enable_time) to `loadbalance`: the daily `HH:MM-HH:MM` windows in which each member takes new connections, read in [`enable_time_zone`](/configuration/outbound/loadbalance/#enable_time_zone).

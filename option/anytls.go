@@ -16,6 +16,10 @@ type AnyTLSInboundOptions struct {
 	// NonTLSHandler is the tag of a shadowsocks inbound that takes the
 	// connections whose first bytes are not a TLS ClientHello.
 	NonTLSHandler string `json:"non_tls_handler,omitempty" reference:"inbound"`
+	// AcceptForwardedSource offers clients to send the address each of their
+	// connections came from. Whether to believe it is a route rule's
+	// decision, see trust_forwarded_source.
+	AcceptForwardedSource bool `json:"accept_forwarded_source,omitempty"`
 }
 
 // AnyTLSInboundProbeOptions bounds the throughput probes clients may ask for.
@@ -65,6 +69,9 @@ type AnyTLSOutboundOptions struct {
 	ClientMetadata              string             `json:"client_metadata,omitempty"`
 	CloseAfterIdle              badoption.Duration `json:"close_after_idle,omitempty"`
 	CloseAfterLifetime          badoption.Duration `json:"close_after_lifetime,omitempty"`
+	// ForwardSource sends each connection's source address to a server that
+	// accepts it, for an outbound that relays other people's connections.
+	ForwardSource bool `json:"forward_source,omitempty"`
 }
 
 // AnyTLSSessionOptions are the session options of an anytls outbound that

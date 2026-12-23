@@ -67,7 +67,7 @@ func TestBuildSessionEventAndAppendArgs(t *testing.T) {
 	require.Equal(t, "gw-01", event.Node)
 	require.Equal(t, int64(15435), event.DurationMs)
 	args := event.appendArgs()
-	require.Len(t, args, 25)
+	require.Len(t, args, 27)
 	require.Equal(t, "gw-01", args[0])
 	require.Equal(t, "sess-1", args[1])
 	require.Equal(t, start, args[2])
@@ -93,6 +93,26 @@ func TestBuildSessionEventAndAppendArgs(t *testing.T) {
 	require.Equal(t, int64(283714), args[22])
 	require.Equal(t, "fin", args[23])
 	require.Equal(t, "/usr/bin/curl", args[24])
+	require.Equal(t, "", args[25])
+	require.Equal(t, uint16(0), args[26])
+}
+
+func TestForwardedSourceOnlyWhenTrusted(t *testing.T) {
+	metadata := adapter.InboundContext{
+		Source:          M.ParseSocksaddr("192.0.2.1:40000"),
+		ForwardedSource: M.ParseSocksaddr("203.0.113.7:51234"),
+	}
+	event := buildSessionEvent("sess-3", "gw-01", sessionSnapshot{metadata: metadata})
+	require.Equal(t, sessionAddr{}, event.Forwarded)
+	require.Equal(t, "192.0.2.1", event.Source.IP)
+
+	metadata.ForwardedSourceTrusted = true
+	event = buildSessionEvent("sess-3", "gw-01", sessionSnapshot{metadata: metadata})
+	require.Equal(t, sessionAddr{IP: "203.0.113.7", Port: 51234}, event.Forwarded)
+	require.Equal(t, "192.0.2.1", event.Source.IP)
+	args := event.appendArgs()
+	require.Equal(t, "203.0.113.7", args[25])
+	require.Equal(t, uint16(51234), args[26])
 }
 
 func TestAppendArgsEmptyChainIsEmptySlice(t *testing.T) {

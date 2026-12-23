@@ -134,6 +134,8 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.Structure
 		StatsProvider:   serverStats,
 		DNSHandler:      dnsHandler,
 		Probe:           inbound.probeServerConfig(options.Probe),
+
+		AcceptForwardedSource: options.AcceptForwardedSource,
 	})
 	if err != nil {
 		return nil, err
@@ -259,6 +261,9 @@ func (h *inboundHandler) NewConnectionEx(ctx context.Context, conn net.Conn, sou
 	metadata.Destination = destination.Unwrap()
 	if userName, _ := auth.UserFromContext[string](ctx); userName != "" {
 		metadata.User = userName
+	}
+	if forwarded, loaded := anytls.ForwardedSourceFromContext(ctx); loaded {
+		metadata.ForwardedSource = forwarded
 	}
 	adapter.LogInboundConnection(h.logger, ctx, metadata)
 	h.router.RouteConnectionEx(ctx, conn, metadata, onClose)

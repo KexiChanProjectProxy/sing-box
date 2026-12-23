@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "sing-box 1.14.4.8 中的更改"
+
+    :material-plus: [forward_source](#forward_source)
+
 !!! question "自 sing-box 1.12.0 起"
 
 ### 结构
@@ -27,6 +31,7 @@ icon: material/new-box
 	"close_after_idle": "",
 	"close_after_lifetime": "",
 	"client_metadata": "",
+  "forward_source": false,
   "tls": {},
 
   ... // 拨号字段
@@ -130,6 +135,17 @@ AnyTLS 密码。
 !!! question "自 sing-box 1.13.16 起"
 
 参阅 [AnyTLS 客户端元数据](/zh/manual/misc/anytls-client-metadata/)。
+
+#### forward_source
+
+!!! question "自 sing-box 1.14.4.8 起"
+
+随每个连接向服务器发送其来源地址，供转发他人连接的出站使用，例如中转节点。
+只发送给通过 [accept_forwarded_source](/zh/configuration/inbound/anytls/#accept_forwarded_source) 提供此功能的服务器，其他服务器照常工作。
+
+发送的是规则已信任的转发来源（连接经过另一个中转时），否则是连接自身的来源地址。只发送 IP 地址。
+
+新会话上的第一个连接会等待服务器的会话设置（通常为一个往返）后再发送目标地址，最多等待 3 秒；超时则不带来源地址继续。
 
 #### tls
 

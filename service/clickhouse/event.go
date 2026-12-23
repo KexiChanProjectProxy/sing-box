@@ -45,6 +45,9 @@ type sessionEvent struct {
 	Download     int64
 	Close        string
 	Process      string
+	// Forwarded is the source a relaying client sent for the connection,
+	// only when a rule trusted it.
+	Forwarded sessionAddr
 }
 
 type sessionAddr struct {
@@ -113,6 +116,7 @@ func buildSessionEvent(id string, node string, snapshot sessionSnapshot) session
 		Download:     snapshot.download,
 		Close:        snapshot.close,
 		Process:      processName(snapshot.metadata.ProcessInfo),
+		Forwarded:    sessionAddrFrom(snapshot.metadata.TrustedForwardedSource(), nil),
 	}
 	if len(snapshot.chain) > 1 {
 		event.Chain = snapshot.chain
@@ -151,6 +155,8 @@ func (e sessionEvent) appendArgs() []any {
 		e.Download,
 		e.Close,
 		e.Process,
+		e.Forwarded.IP,
+		e.Forwarded.Port,
 	}
 }
 

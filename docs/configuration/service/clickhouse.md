@@ -129,10 +129,21 @@ CREATE TABLE logs.sessions
     upload              Int64,
     download            Int64,
     close               LowCardinality(String),
-    process             String
+    process             String,
+    forwarded_ip        String,
+    forwarded_port      UInt16
 )
 ENGINE = MergeTree
 ORDER BY (node, start, id)
+```
+
+`forwarded_ip` and `forwarded_port` are the source a relaying client sent for the connection when a [`trust_forwarded_source`](/configuration/route/rule_action/#trust_forwarded_source) rule trusted it, and empty otherwise; `source_ip` is always the connection's own source.
+A table created before 1.14.4.8 needs the two columns added first, or inserts fail:
+
+```sql
+ALTER TABLE logs.sessions
+    ADD COLUMN IF NOT EXISTS forwarded_ip String,
+    ADD COLUMN IF NOT EXISTS forwarded_port UInt16;
 ```
 
 `action` is `allow` or `reject`. `close` is `fin`, `rst`, `timeout`, `reject`, or `drop` when known. Failed inserts are logged as `clickhouse.push_failed`. A full queue logs `clickhouse.dropped`.

@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "Changes in sing-box 1.14.4.9"
+
+    :material-plus: [faketcp](#faketcp)
+
 !!! quote "Changes in sing-box 1.14.4.8"
 
     :material-plus: [forward_source](#forward_source)
@@ -32,6 +36,16 @@ icon: material/new-box
 	"close_after_lifetime": "",
 	"client_metadata": "",
   "forward_source": false,
+  "faketcp": {
+    "enabled": false,
+    "interface": [],
+    "xdp_mode": "",
+    "sessions": 2,
+    "heartbeat": "10s",
+    "max_lifetime": "",
+    "lifetime_jitter": "",
+    "no_fallback": false
+  },
   "tls": {},
 
   ... // Dial Fields
@@ -146,6 +160,68 @@ It is only sent to a server that offers to take it with [accept_forwarded_source
 The address sent is the forwarded source a rule trusted, when the connection came through another relay, and the connection's own source otherwise. Only IP addresses are sent.
 
 The first connection on a new session waits for the server's session settings, usually one round trip, before sending its destination, for at most 3 seconds; past that it goes on without its source.
+
+#### faketcp
+
+!!! question "Since sing-box 1.14.4.9"
+
+!!! warning ""
+
+    Linux only, and sing-box needs `CAP_NET_ADMIN` and `CAP_BPF` (root).
+
+Carry UDP over FakeTCP connections to a server whose inbound offers [faketcp](/configuration/inbound/anytls/#faketcp), which describes how they work.
+
+The outbound keeps a pool of FakeTCP connections. Each UDP flow uses one of them, and moves to another when it fails, without changing the flow's source on the server.
+A connection is pinged every `heartbeat`, which also keeps middleboxes' state for it, and is replaced when the server stops answering, after an RST the server does not confirm, or when the default interface or its addresses change.
+UDP datagrams too large for the path are dropped, as on a path with a smaller MTU.
+
+Without a FakeTCP connection, for example when the server does not offer it, UDP is carried over AnyTLS streams as before.
+
+Not compatible with `detour` or kernel TLS (`kernel_tx`, `kernel_rx`).
+
+An [unreferenced](#unreferenced-outbounds) outbound keeps FakeTCP connections only while UDP flows use them, and opens one when a flow needs it.
+
+##### faketcp.enabled
+
+Carry UDP over FakeTCP.
+
+##### faketcp.interface
+
+The interfaces to attach the programs to when the outbound starts.
+
+By default, the programs are attached to the interface that holds a connection's local address.
+
+##### faketcp.xdp_mode
+
+As the inbound's [xdp_mode](/configuration/inbound/anytls/#faketcpxdp_mode).
+
+##### faketcp.sessions
+
+The number of FakeTCP connections to keep.
+
+`2` is used by default.
+
+##### faketcp.heartbeat
+
+The interval between pings on each connection. A connection that answers nothing for three intervals and two seconds is replaced.
+
+The server's middleboxes must keep idle TCP state for longer than this. The server accepts between `1s` and `2m`.
+
+`10s` is used by default.
+
+##### faketcp.max_lifetime
+
+Replace a connection this old, opening its replacement first. Flows move to the replacement.
+
+Not replaced by default, except after about 2<sup>28</sup> datagrams in either direction, well before its keys would wear out.
+
+##### faketcp.lifetime_jitter
+
+Shorten each connection's `max_lifetime` by up to this much at random. Must be less than `max_lifetime`.
+
+##### faketcp.no_fallback
+
+Fail UDP when there is no FakeTCP connection, instead of carrying it over AnyTLS streams.
 
 #### tls
 

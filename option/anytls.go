@@ -20,6 +20,47 @@ type AnyTLSInboundOptions struct {
 	// connections came from. Whether to believe it is a route rule's
 	// decision, see trust_forwarded_source.
 	AcceptForwardedSource bool `json:"accept_forwarded_source,omitempty"`
+	// FakeTCP offers clients to carry their UDP over a faketcp connection.
+	FakeTCP *AnyTLSInboundFakeTCPOptions `json:"faketcp,omitempty"`
+}
+
+// AnyTLSInboundFakeTCPOptions lets clients take an anytls connection over
+// for UDP: after the anytls handshake both ends freeze the TCP socket with
+// TCP_REPAIR and eBPF programs rewrite its segments to and from UDP
+// datagrams. Linux only, with CAP_NET_ADMIN and CAP_BPF.
+type AnyTLSInboundFakeTCPOptions struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// Interface lists the interfaces to attach the programs to at start.
+	// Empty attaches to the interface that holds a connection's local
+	// address when the connection is taken over.
+	Interface badoption.Listable[string] `json:"interface,omitempty"`
+	// XDPMode is "native", "generic" or empty to try native first.
+	// Generic mode needs GRO off on the interface.
+	XDPMode string `json:"xdp_mode,omitempty"`
+	// FlowIdleTimeout forgets a client's UDP flow that carried nothing for
+	// this long. Zero is five minutes.
+	FlowIdleTimeout badoption.Duration `json:"flow_idle_timeout,omitempty"`
+}
+
+// AnyTLSOutboundFakeTCPOptions carries the outbound's UDP over faketcp
+// connections to a server that offers them; see
+// AnyTLSInboundFakeTCPOptions.
+type AnyTLSOutboundFakeTCPOptions struct {
+	Enabled   bool                       `json:"enabled,omitempty"`
+	Interface badoption.Listable[string] `json:"interface,omitempty"`
+	XDPMode   string                     `json:"xdp_mode,omitempty"`
+	// Sessions is how many faketcp connections to keep. Zero is 2.
+	Sessions int `json:"sessions,omitempty"`
+	// Heartbeat is how often each connection is pinged, which also keeps
+	// middleboxes' state for it. Zero is 10s.
+	Heartbeat badoption.Duration `json:"heartbeat,omitempty"`
+	// MaxLifetime replaces a connection this old, less up to
+	// LifetimeJitter, opening the replacement first.
+	MaxLifetime    badoption.Duration `json:"max_lifetime,omitempty"`
+	LifetimeJitter badoption.Duration `json:"lifetime_jitter,omitempty"`
+	// NoFallback fails UDP when no faketcp connection is up instead of
+	// carrying it over anytls streams.
+	NoFallback bool `json:"no_fallback,omitempty"`
 }
 
 // AnyTLSInboundProbeOptions bounds the throughput probes clients may ask for.
@@ -72,6 +113,9 @@ type AnyTLSOutboundOptions struct {
 	// ForwardSource sends each connection's source address to a server that
 	// accepts it, for an outbound that relays other people's connections.
 	ForwardSource bool `json:"forward_source,omitempty"`
+	// FakeTCP carries UDP over faketcp connections when the server offers
+	// them.
+	FakeTCP *AnyTLSOutboundFakeTCPOptions `json:"faketcp,omitempty"`
 }
 
 // AnyTLSSessionOptions are the session options of an anytls outbound that

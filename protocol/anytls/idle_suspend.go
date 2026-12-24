@@ -36,6 +36,9 @@ func (h *Outbound) applyIdleSuspend() {
 }
 
 func (h *Outbound) applyIdleSuspendLocked() {
+	if h.fakeTCP != nil {
+		h.fakeTCP.setSuspended(h.dropIdle)
+	}
 	client := h.runningClient()
 	if client == nil || client.IdleSuspended() == h.dropIdle {
 		return

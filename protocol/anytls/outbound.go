@@ -17,6 +17,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common"
+	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -58,6 +59,10 @@ type Outbound struct {
 	// idleAccess.
 	dropIdle   bool
 	idleAccess sync.Mutex
+
+	// fakeTCP carries UDP over faketcp connections, and is nil unless
+	// faketcp is enabled.
+	fakeTCP *fakeTCPClient
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.StructuredLogger, tag string, options option.AnyTLSOutboundOptions) (adapter.Outbound, error) {
@@ -116,6 +121,18 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.Structur
 		DialOut:                     outbound.dialOut,
 		Logger:                      logger,
 	}
+	if options.FakeTCP != nil && options.FakeTCP.Enabled {
+		if options.DialerOptions.Detour != "" {
+			return nil, E.New("faketcp: not supported with a detour, which owns the TCP socket")
+		}
+		if options.TLS.KernelTx || options.TLS.KernelRx {
+			return nil, E.New("faketcp: not supported with kernel TLS, which owns the TCP socket's stream")
+		}
+		outbound.fakeTCP, err = newFakeTCPClient(outbound, *options.FakeTCP, options.Password)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// With a detour the socket under the TLS connection belongs to another
 	// outbound's transport, so its TCP_INFO would describe that hop instead.
 	outbound.localStatsUnavailable = options.DialerOptions.Detour != ""
@@ -123,6 +140,11 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.Structur
 }
 
 func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+	if stage == adapter.StartStatePostStart && h.fakeTCP != nil {
+		// Its pool dials at once, so it waits for DNS and the rest of the
+		// box; UDP before then takes anytls streams.
+		return h.fakeTCP.start(h.ctx)
+	}
 	if stage != adapter.StartStateInitialize {
 		return nil
 	}
@@ -173,6 +195,13 @@ func (h *Outbound) dialOut(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if hook := dialHookFromContext(ctx); hook != nil {
+		err = hook(conn)
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+	}
 	return h.conns.track(conn), nil
 }
 
@@ -209,6 +238,16 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 		return h.createProxy(ctx, destination)
 	case N.NetworkUDP:
 		adapter.LogOutboundPacket(h.logger, ctx, destination)
+		if h.fakeTCP != nil {
+			conn, handled, err := h.fakeTCP.listenPacket(ctx, destination)
+			if handled {
+				if err != nil {
+					return nil, err
+				}
+				// A Socksaddr keeps a domain name, which UDPAddr would lose.
+				return bufio.NewBindPacketConn(conn, destination), nil
+			}
+		}
 		return h.uotClient.DialContext(ctx, network, destination)
 	}
 	return nil, os.ErrInvalid
@@ -219,7 +258,12 @@ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 	metadata.Outbound = h.Tag()
 	metadata.Destination = destination
 	adapter.LogOutboundPacket(h.logger, ctx, destination)
-
+	if h.fakeTCP != nil {
+		conn, handled, err := h.fakeTCP.listenPacket(ctx, destination)
+		if handled {
+			return conn, err
+		}
+	}
 	return h.uotClient.ListenPacket(ctx, destination)
 }
 
@@ -231,5 +275,8 @@ func (h *Outbound) closeClient() error {
 		h.statsCancel()
 	}
 	h.statsAccess.Unlock()
+	if h.fakeTCP != nil {
+		h.fakeTCP.close()
+	}
 	return common.Close(common.PtrOrNil(h.client))
 }

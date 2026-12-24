@@ -292,6 +292,34 @@
       },
       "additionalProperties": false
     },
+    "AnyTLSInboundFakeTCPOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "interface": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "xdp_mode": {
+          "type": "string"
+        },
+        "flow_idle_timeout": {
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
     "AnyTLSInboundProbeOptions": {
       "type": "object",
       "properties": {
@@ -309,6 +337,46 @@
         },
         "max_concurrent": {
           "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AnyTLSOutboundFakeTCPOptions": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "interface": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "xdp_mode": {
+          "type": "string"
+        },
+        "sessions": {
+          "type": "integer"
+        },
+        "heartbeat": {
+          "$ref": "#/$defs/Duration"
+        },
+        "max_lifetime": {
+          "$ref": "#/$defs/Duration"
+        },
+        "lifetime_jitter": {
+          "$ref": "#/$defs/Duration"
+        },
+        "no_fallback": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -6218,6 +6286,9 @@
             },
             "accept_forwarded_source": {
               "type": "boolean"
+            },
+            "faketcp": {
+              "$ref": "#/$defs/AnyTLSInboundFakeTCPOptions"
             }
           },
           "required": [
@@ -11650,6 +11721,9 @@
             },
             "forward_source": {
               "type": "boolean"
+            },
+            "faketcp": {
+              "$ref": "#/$defs/AnyTLSOutboundFakeTCPOptions"
             }
           },
           "required": [

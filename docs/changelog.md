@@ -2,6 +2,15 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.9
+
+* Add [`faketcp`](/configuration/inbound/anytls/#faketcp) to AnyTLS inbounds and [outbounds](/configuration/outbound/anytls/#faketcp), Linux only: UDP is carried over FakeTCP connections.
+  Each starts as an ordinary AnyTLS connection. The kernel is then stopped from using its socket (`TCP_REPAIR`), and eBPF programs turn its TCP segments into encrypted UDP datagrams and back, without retransmission or head-of-line blocking.
+  Middleboxes still see the same TCP connection, kept alive by heartbeats.
+  The outbound keeps a pool of these connections. Flows move between them, and dead connections are replaced: after a middlebox loses its state, after an RST the server does not confirm, at `max_lifetime`, or when the default interface changes.
+  Without a FakeTCP connection, UDP is carried over AnyTLS streams as before. TCP is unchanged
+* Update sing-anytls to v0.0.14-kexi.17
+
 #### 1.14.4.8
 
 * AnyTLS relays can pass on the address each connection came from.

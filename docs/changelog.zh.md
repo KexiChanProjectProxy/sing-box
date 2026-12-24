@@ -2,6 +2,15 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.4.9
+
+* AnyTLS 入站和[出站](/zh/configuration/outbound/anytls/#faketcp)新增 [`faketcp`](/zh/configuration/inbound/anytls/#faketcp)（仅 Linux）：UDP 经 FakeTCP 连接传输。
+  每条连接先作为普通 AnyTLS 连接建立，随后内核停止使用其 socket（`TCP_REPAIR`），由 eBPF 程序在它的 TCP 段和加密的 UDP 数据报之间互相改写，没有重传，也没有队头阻塞。
+  中间设备看到的仍是同一条 TCP 连接，由心跳保活。
+  出站维护这类连接的池，流在连接之间迁移，失效的连接会被替换：中间设备丢失状态、收到服务器未确认的 RST、到达 `max_lifetime`，或默认网卡变化时。
+  没有可用的 FakeTCP 连接时，UDP 照旧经 AnyTLS 流传输。TCP 不受影响
+* 更新 sing-anytls 到 v0.0.14-kexi.17
+
 #### 1.14.4.8
 
 * AnyTLS 中转可以传递每个连接的来源地址。

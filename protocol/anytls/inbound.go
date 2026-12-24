@@ -56,6 +56,10 @@ type Inbound struct {
 	inboundManager   adapter.InboundManager
 	nonTLSHandlerTag string
 	nonTLSHandler    adapter.TCPInjectableInbound
+
+	// fakeTCP takes connections over for UDP, and is nil unless faketcp is
+	// enabled.
+	fakeTCP *fakeTCPServer
 }
 
 // nonTLSPeekTimeout is how long a new connection has to send enough bytes
@@ -123,6 +127,19 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.Structure
 		dnsHandler = inbound.exchangeDNS
 	}
 
+	var fakeTCPHandler anytls.FakeTCPHandler
+	if options.FakeTCP != nil && options.FakeTCP.Enabled {
+		if options.TLS != nil && (options.TLS.KernelTx || options.TLS.KernelRx) {
+			return nil, E.New("faketcp: not supported with kernel TLS, which owns the TCP socket's stream")
+		}
+		fakeTCP, err := newFakeTCPServer(inbound, *options.FakeTCP)
+		if err != nil {
+			return nil, err
+		}
+		inbound.fakeTCP = fakeTCP
+		fakeTCPHandler = fakeTCP.handle
+	}
+
 	anytlsService, err := anytls.NewService(anytls.ServiceConfig{
 		Users: common.Map(options.Users, func(it option.AnyTLSUser) anytls.User {
 			return anytls.User(it)
@@ -136,6 +153,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.Structure
 		Probe:           inbound.probeServerConfig(options.Probe),
 
 		AcceptForwardedSource: options.AcceptForwardedSource,
+		FakeTCPHandler:        fakeTCPHandler,
 	})
 	if err != nil {
 		return nil, err
@@ -184,6 +202,13 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	}
 	if stage != adapter.StartStateStart {
 		return nil
+	}
+	if h.fakeTCP != nil {
+		err := h.fakeTCP.start()
+		if err != nil {
+			return err
+		}
+		scope.Add(h.fakeTCP.close)
 	}
 	if h.tlsConfig != nil {
 		err := h.tlsConfig.Start()

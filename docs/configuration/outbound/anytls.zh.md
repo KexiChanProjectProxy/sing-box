@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "sing-box 1.14.4.9 中的更改"
+
+    :material-plus: [faketcp](#faketcp)
+
 !!! quote "sing-box 1.14.4.8 中的更改"
 
     :material-plus: [forward_source](#forward_source)
@@ -32,6 +36,16 @@ icon: material/new-box
 	"close_after_lifetime": "",
 	"client_metadata": "",
   "forward_source": false,
+  "faketcp": {
+    "enabled": false,
+    "interface": [],
+    "xdp_mode": "",
+    "sessions": 2,
+    "heartbeat": "10s",
+    "max_lifetime": "",
+    "lifetime_jitter": "",
+    "no_fallback": false
+  },
   "tls": {},
 
   ... // 拨号字段
@@ -146,6 +160,68 @@ AnyTLS 密码。
 发送的是规则已信任的转发来源（连接经过另一个中转时），否则是连接自身的来源地址。只发送 IP 地址。
 
 新会话上的第一个连接会等待服务器的会话设置（通常为一个往返）后再发送目标地址，最多等待 3 秒；超时则不带来源地址继续。
+
+#### faketcp
+
+!!! question "自 sing-box 1.14.4.9 起"
+
+!!! warning ""
+
+    仅支持 Linux，且 sing-box 需要 `CAP_NET_ADMIN` 和 `CAP_BPF`（root）。
+
+通过 FakeTCP 连接把 UDP 送到入站提供 [faketcp](/zh/configuration/inbound/anytls/#faketcp) 的服务器，其工作方式见该处说明。
+
+出站维护一组 FakeTCP 连接。每个 UDP 流使用其中一条，连接失效时转到另一条，服务器上该流的来源不变。
+每条连接每隔 `heartbeat` 发送一次 ping，同时维持中间设备上的状态；服务器停止应答、收到服务器未确认的 RST，或默认网络接口及其地址变化时，连接会被替换。
+超过路径 MTU 的 UDP 数据报会被丢弃，与较小 MTU 的路径上一样。
+
+没有 FakeTCP 连接时（例如服务器不提供），UDP 照常通过 AnyTLS 流承载。
+
+与 `detour` 和内核 TLS（`kernel_tx`、`kernel_rx`）不兼容。
+
+[未被引用](#未被引用的出站)的出站只在有 UDP 流使用时保持 FakeTCP 连接，流需要时再建立。
+
+##### faketcp.enabled
+
+通过 FakeTCP 承载 UDP。
+
+##### faketcp.interface
+
+出站启动时挂载程序的网络接口。
+
+默认挂载到持有连接本地地址的网络接口。
+
+##### faketcp.xdp_mode
+
+同入站的 [xdp_mode](/zh/configuration/inbound/anytls/#faketcpxdp_mode)。
+
+##### faketcp.sessions
+
+保持的 FakeTCP 连接数。
+
+默认使用 `2`。
+
+##### faketcp.heartbeat
+
+每条连接上 ping 的间隔。连续三个间隔加两秒没有任何应答的连接会被替换。
+
+服务器路径上的中间设备保留空闲 TCP 状态的时间必须长于此值。服务器接受 `1s` 到 `2m` 之间的值。
+
+默认使用 `10s`。
+
+##### faketcp.max_lifetime
+
+替换存在了这么久的连接，先建立替代连接，流随后转过去。
+
+默认不替换，但在任一方向约 2<sup>28</sup> 个数据报之后会替换，远早于其密钥用尽之前。
+
+##### faketcp.lifetime_jitter
+
+把每条连接的 `max_lifetime` 随机缩短至多这么多。必须小于 `max_lifetime`。
+
+##### faketcp.no_fallback
+
+没有 FakeTCP 连接时让 UDP 失败，而不是通过 AnyTLS 流承载。
 
 #### tls
 

@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "sing-box 1.14.4.9 中的更改"
+
+    :material-plus: [faketcp](#faketcp)
+
 !!! quote "sing-box 1.14.4.8 中的更改"
 
     :material-plus: [accept_forwarded_source](#accept_forwarded_source)
@@ -54,7 +58,13 @@ icon: material/new-box
     "max_concurrent": 4
   },
   "non_tls_handler": "",
-  "accept_forwarded_source": false
+  "accept_forwarded_source": false,
+  "faketcp": {
+    "enabled": false,
+    "interface": [],
+    "xdp_mode": "",
+    "flow_idle_timeout": "5m"
+  }
 }
 ```
 
@@ -273,3 +283,57 @@ Shadowsocks 入站仍然负责 UDP。
 `source_ip_cidr` 等规则始终匹配连接到此入站的地址。
 
 服务器在认证后的会话设置中提供此功能，因此其他 AnyTLS 客户端不受影响，未收到该提供的客户端也没有任何变化。
+
+#### faketcp
+
+!!! question "自 sing-box 1.14.4.9 起"
+
+!!! warning ""
+
+    仅支持 Linux，且 sing-box 需要 `CAP_NET_ADMIN` 和 `CAP_BPF`（root）。
+
+允许客户端通过 FakeTCP 连接承载 UDP，由设置了 [faketcp](/zh/configuration/outbound/anytls/#faketcp) 的 AnyTLS 出站发起。
+
+FakeTCP 连接起初是一条普通的 AnyTLS 连接：TCP、TLS 和认证。
+随后客户端请求接管这条连接，两端为它协商密钥。
+此后内核不再在这个 TCP socket 上收发（`TCP_REPAIR`），由 eBPF 程序（入方向 XDP，出方向 TC）把它的报文段与 UDP 数据报相互转换。
+对中间设备来说它仍是同一条 TCP 连接，序列号、确认号和时间戳接着握手继续；对 sing-box 来说它是没有重传、没有队头阻塞的 UDP。
+每个数据报都用 AES-256-GCM 加密和认证，伪造的报文段（例如注入的 RST）无法关闭它。
+
+服务器在会话设置中提供此功能，其他客户端不受影响。TCP 连接仍使用 AnyTLS 流。
+
+与内核 TLS（`kernel_tx`、`kernel_rx`）不兼容。
+
+每个客户端（一组用户名和密码）最多持有 32 条 FakeTCP 连接（已关闭但尚未在 30 秒后释放四元组的也计在内）和 1024 个 UDP 流，等待这些流读取的数据报最多 32 MiB。服务器按客户端要求的间隔等待其心跳，间隔限制在 1 秒到 2 分钟之间。
+
+终结或改写 TCP 的中间设备（例如透明代理）会使 FakeTCP 无法工作，此时客户端回落到 AnyTLS 流。
+
+本机防火墙看到的是改写之后的 FakeTCP 流量：从客户端地址和端口发往本机临时端口的 UDP。丢弃新入站 UDP 的防火墙需要放行它，例如放行从客户端地址发往临时端口范围的 UDP。
+
+##### faketcp.enabled
+
+提供 FakeTCP。
+
+##### faketcp.interface
+
+入站启动时挂载程序的网络接口。本地地址在其他接口上的连接不会被接管。
+
+默认在接管连接时，挂载到持有该连接本地地址的网络接口。
+
+##### faketcp.xdp_mode
+
+入方向程序的挂载方式：`native`、`generic`，或留空以先尝试 `native`。
+
+`generic` 在 GRO 之后运行，GRO 会合并报文段：使用时需关闭该接口的 GRO（`ethtool -K <interface> gro off`）。以 `generic` 模式挂载时会记录一条警告。
+
+仅支持以太网接口。
+
+在没有 TCX 的 Linux 6.6 之前的内核上，出方向程序以 clsact 过滤器挂载。sing-box 被杀死或崩溃后该过滤器仍然存在，在 sing-box 再次启动之前，它会继续改写或丢弃原先被接管连接的报文，而这些四元组此时可能已属于新连接；可用 `tc filter del dev <interface> egress` 删除。
+
+##### faketcp.flow_idle_timeout
+
+UDP 流在这段时间内没有流量则被丢弃。
+
+流属于用户而不是某条连接，所以一条连接关闭时，流会转到该用户的其他 FakeTCP 连接上，并保留其出站 socket。
+
+默认使用 `5m`。

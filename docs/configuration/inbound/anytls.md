@@ -2,6 +2,10 @@
 icon: material/new-box
 ---
 
+!!! quote "Changes in sing-box 1.14.4.9"
+
+    :material-plus: [faketcp](#faketcp)
+
 !!! quote "Changes in sing-box 1.14.4.8"
 
     :material-plus: [accept_forwarded_source](#accept_forwarded_source)
@@ -54,7 +58,13 @@ icon: material/new-box
     "max_concurrent": 4
   },
   "non_tls_handler": "",
-  "accept_forwarded_source": false
+  "accept_forwarded_source": false,
+  "faketcp": {
+    "enabled": false,
+    "interface": [],
+    "xdp_mode": "",
+    "flow_idle_timeout": "5m"
+  }
 }
 ```
 
@@ -272,3 +282,57 @@ The address is kept as the connection's forwarded source, which only a [`route-o
 Rules, such as `source_ip_cidr`, always match the address of the connection to this inbound.
 
 The server offers this in its session settings after authentication, so other AnyTLS clients are unaffected, and nothing changes for those that do not see the offer.
+
+#### faketcp
+
+!!! question "Since sing-box 1.14.4.9"
+
+!!! warning ""
+
+    Linux only, and sing-box needs `CAP_NET_ADMIN` and `CAP_BPF` (root).
+
+Offer clients to carry their UDP over FakeTCP connections, which an AnyTLS outbound with [faketcp](/configuration/outbound/anytls/#faketcp) asks for.
+
+A FakeTCP connection starts as an ordinary AnyTLS connection: TCP, TLS and authentication.
+The client then asks to take it over and both ends agree on keys for it.
+From there the kernel stops sending on the TCP socket (`TCP_REPAIR`), and eBPF programs (XDP on ingress, TC on egress) turn its segments into UDP datagrams and back.
+To middleboxes it is the same TCP connection, with sequence numbers, acknowledgements and timestamps that go on from the handshake; to sing-box it is UDP without retransmission or head-of-line blocking.
+Each datagram is encrypted and authenticated with AES-256-GCM, and a forged segment, such as an injected RST, cannot close it.
+
+The server offers this in its session settings, so other clients are unaffected. TCP connections still use AnyTLS streams.
+
+Not compatible with kernel TLS (`kernel_tx`, `kernel_rx`).
+
+Each client, a user name and password, may hold up to 32 FakeTCP connections, closed ones included until they release their tuple 30 seconds later, and 1024 UDP flows, with up to 32 MiB of datagrams waiting for them. The server waits for a client's heartbeats as often as the client asks, between 1 second and 2 minutes.
+
+Middleboxes that terminate or rewrite TCP, such as transparent proxies, break FakeTCP; the client then falls back to AnyTLS streams.
+
+The host's own firewall sees FakeTCP traffic after the rewrite, as UDP from the client's address and port to an ephemeral local port. A firewall that drops new incoming UDP must accept it, for example UDP from the clients' addresses to the ephemeral port range.
+
+##### faketcp.enabled
+
+Offer FakeTCP.
+
+##### faketcp.interface
+
+The interfaces to attach the programs to when the inbound starts. A connection whose local address is on another interface is not taken over.
+
+By default, the programs are attached to the interface that holds a connection's local address when that connection is taken over.
+
+##### faketcp.xdp_mode
+
+How the ingress program is attached: `native`, `generic`, or empty to try `native` first.
+
+`generic` runs after GRO, which merges segments: turn GRO off on the interface for it (`ethtool -K <interface> gro off`). A warning is logged when the programs are attached in `generic` mode.
+
+Only Ethernet interfaces are supported.
+
+On Linux before 6.6, which lacks TCX, the egress program is attached as a clsact filter. Such a filter outlives a sing-box that is killed or crashes, and until sing-box starts again it keeps rewriting or dropping packets of the connections it had taken over, which then may belong to new connections; `tc filter del dev <interface> egress` removes it.
+
+##### faketcp.flow_idle_timeout
+
+Forget a UDP flow that carried nothing for this long.
+
+A flow belongs to its user, not to a connection, so it moves to the user's other FakeTCP connections when one closes and keeps its outbound socket.
+
+`5m` is used by default.
